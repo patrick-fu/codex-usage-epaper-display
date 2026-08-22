@@ -70,15 +70,17 @@ done
 
 echo "CI synthetic suites passed; Release Ready is not claimed"
 
-if [ "$skip_package" = 1 ]; then
-  exit 0
-fi
-
-if [ -n "$(git status --porcelain 2>/dev/null || true)" ]; then
-  echo "skipping package on dirty worktree"
-  echo "package=skipped-dirty" >> "$summary"
-  exit 0
-fi
-
-USAGEINK_DIST="$out_dir" "$root/scripts/package-release.sh"
-echo "package=ok" >> "$summary"
+gate=$("$root/scripts/ci-package-gate.sh")
+echo "$gate" >> "$summary"
+case "$gate" in
+  package=ok-ready)
+    USAGEINK_DIST="$out_dir" "$root/scripts/package-release.sh"
+    echo "package=ok" >> "$summary"
+    ;;
+  package=skipped-local)
+    ;;
+  *)
+    echo "package gate rejected: $gate" >&2
+    exit 1
+    ;;
+esac

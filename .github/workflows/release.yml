@@ -14,6 +14,8 @@ on:
   release:
     types: [published]
 
+permissions: {}
+
 concurrency:
   group: release-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
@@ -31,18 +33,26 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Resolve tag
         id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          USAGEINK_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          USAGEINK_ALLOWED_COMMIT: ${{ github.sha }}
         run: |
           set -eu
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            tag="${{ github.event.inputs.tag }}"
-            git fetch --tags --force
-            git checkout "refs/tags/${tag}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            export USAGEINK_TAG
+            unset USAGEINK_ALLOWED_COMMIT
           else
-            tag="${GITHUB_REF_NAME}"
+            USAGEINK_TAG="$REF_NAME"
+            export USAGEINK_TAG
+            export USAGEINK_ALLOWED_COMMIT
           fi
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          USAGEINK_FETCH_TAGS=1 ./scripts/validate-release-tag.sh
       - name: Package
         env:
           USAGEINK_VERSION: ${{ steps.meta.outputs.tag }}
@@ -63,31 +73,11 @@ jobs:
       - name: Attach draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.meta.outputs.tag }}
+          USAGEINK_TAG: ${{ steps.meta.outputs.tag }}
+          USAGEINK_DIST: dist
         run: |
           set -eu
-          notes="docs/release-notes/TEMPLATE.md"
-          extra=""
-          case "$TAG" in
-            0.1.0-rc.*) extra="--prerelease" ;;
-          esac
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" \
-              "dist/UsageInk-${TAG}.app.zip" \
-              dist/SHA256SUMS \
-              dist/release-evidence-"${TAG}".md \
-              --clobber
-          else
-            # Draft only. Publishing and Release Ready remain a later human gate.
-            gh release create "$TAG" \
-              --draft \
-              $extra \
-              --title "UsageInk ${TAG}" \
-              --notes-file "$notes" \
-              "dist/UsageInk-${TAG}.app.zip" \
-              dist/SHA256SUMS \
-              dist/release-evidence-"${TAG}".md
-          fi
+          ./scripts/attach-draft-release.sh
 
   verify-published:
     name: Post-publish verification
@@ -107,7 +97,6 @@ jobs:
           mkdir -p dist
           gh release download 0.1.0 --dir dist --pattern "UsageInk-0.1.0.app.zip"
           gh release download 0.1.0 --dir dist --pattern "SHA256SUMS"
-          gh release download 0.1.0 --dir dist --pattern "0.1.0.md" || true
           gh release download 0.1.0 --dir dist --pattern "release-evidence-0.1.0.md" || true
       - name: Verify uploaded non-source assets
         env:

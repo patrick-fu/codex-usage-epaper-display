@@ -37,8 +37,12 @@ final class ReleaseCandidateTests: XCTestCase {
         let ci = try read("scripts/ci.sh")
         XCTAssertTrue(workflow.contains("scripts/ci.sh"))
         XCTAssertTrue(workflow.contains("does not claim Release Ready"))
+        XCTAssertTrue(workflow.contains("contents: read"))
+        XCTAssertTrue(workflow.contains("test -z \"$(git status --porcelain)\"") || workflow.contains("Require a clean tree"))
         XCTAssertTrue(ci.contains("build-for-testing"))
         XCTAssertTrue(ci.contains("test-without-building"))
+        XCTAssertTrue(ci.contains("ci-package-gate.sh"))
+        XCTAssertFalse(ci.contains("package=skipped-dirty"))
         for suite in ["app-server", "local-ingestion", "rendering", "ble-encoding", "state-machine", "privacy", "package"] {
             XCTAssertTrue(ci.contains(suite), suite)
         }
@@ -54,17 +58,30 @@ final class ReleaseCandidateTests: XCTestCase {
         let workflow = try read(".github/workflows/release.yml")
         XCTAssertTrue(workflow.contains("scripts/package-release.sh"))
         XCTAssertTrue(workflow.contains("scripts/render-evidence-manifest.sh"))
+        XCTAssertTrue(workflow.contains("scripts/validate-release-tag.sh"))
+        XCTAssertTrue(workflow.contains("scripts/attach-draft-release.sh"))
         XCTAssertTrue(workflow.contains("verify-published"))
         XCTAssertTrue(workflow.contains("scripts/verify-published-release.sh"))
-        XCTAssertTrue(workflow.contains("--draft"))
         XCTAssertTrue(workflow.contains("0.1.0-rc.*"))
-                XCTAssertFalse(workflow.contains("verify-asset 0.1.0 source"))
-        XCTAssertFalse(workflow.contains(".tar.gz"))
+        XCTAssertTrue(workflow.contains("USAGEINK_TAG: ${{ github.event.inputs.tag }}"))
+        XCTAssertFalse(workflow.contains("tag=\"${{ github.event.inputs.tag }}\""))
+        XCTAssertFalse(workflow.contains("git checkout \"refs/tags/${{"))
+        XCTAssertFalse(workflow.contains("--clobber"))
+        XCTAssertTrue(workflow.contains("permissions: {}"))
+        XCTAssertTrue(workflow.contains("contents: write"))
+        XCTAssertTrue(workflow.contains("contents: read"))
+        XCTAssertFalse(workflow.contains("verify-asset 0.1.0 source"))
         let verify = try read("scripts/verify-published-release.sh")
         XCTAssertTrue(verify.contains("gh release verify"))
         XCTAssertTrue(verify.contains("gh release verify-asset"))
-        XCTAssertTrue(verify.contains("*.tar.gz"))
-        XCTAssertTrue(verify.contains("skipping GitHub-generated source archive"))
+        XCTAssertTrue(verify.contains("shasum -a 256 -c SHA256SUMS"))
+        XCTAssertTrue(verify.contains("refusing GitHub-generated source archive"))
+        let attach = try read("scripts/attach-draft-release.sh")
+        XCTAssertTrue(attach.contains("--draft"))
+        XCTAssertTrue(attach.contains("isDraft"))
+        XCTAssertTrue(attach.contains("isImmutable"))
+        XCTAssertTrue(attach.contains("refusing to modify published release"))
+        XCTAssertTrue(attach.contains("refusing to modify immutable release"))
     }
 
     func testPrepareRCRequiresCleanAnnotatedPreReleaseTag() throws {
@@ -288,6 +305,190 @@ final class ReleaseCandidateTests: XCTestCase {
         }
     }
 
+
+    func testReleaseTagNameAllowlistRejectsInjectionAndUnknownNames() throws {
+        let script = root.appendingPathComponent("scripts/release-tag-name.sh").path
+        for allowed in ["0.1.0", "0.1.0-rc.1", "0.1.0-rc.12"] {
+            let result = try run(script, [allowed])
+            XCTAssertEqual(result.status, 0, allowed + result.output)
+            XCTAssertEqual(result.output.trimmingCharacters(in: .whitespacesAndNewlines), allowed)
+        }
+        let rejected = [
+            "0.1.0-rc.0",
+            "0.1.0-rc.01",
+            "1.0.0",
+            "0.1.0-rc.1;rm",
+            "--output=/tmp",
+            "-n",
+            "0.1.0-rc.1$(whoami)",
+            "0.1.0-rc.1\n--help",
+            "0.1.0-rc.1\n0.1.0",
+            "v0.1.0",
+        ]
+        for name in rejected {
+            let result = try run(script, [name])
+            XCTAssertNotEqual(result.status, 0, name)
+        }
+        let newline = try run(
+            script,
+            [],
+            extraEnv: ["USAGEINK_TAG": "0.1.0-rc.1\n--help"]
+        )
+        XCTAssertNotEqual(newline.status, 0, newline.output)
+    }
+
+    func testValidateReleaseTagRequiresAnnotatedTagOnTheSameCommit() throws {
+        let repo = try makeGitRepo()
+        let env = ["USAGEINK_GIT_ROOT": repo.path, "USAGEINK_FETCH_TAGS": "0", "USAGEINK_CHECKOUT_TAG": "0"]
+        let validate = root.appendingPathComponent("scripts/validate-release-tag.sh").path
+
+        var result = try run(validate, [], extraEnv: env.merging(["USAGEINK_TAG": "0.1.0-rc.1"], uniquingKeysWith: { _, new in new }))
+        XCTAssertNotEqual(result.status, 0, "missing tag should fail: \(result.output)")
+
+        try runGit(repo, ["tag", "0.1.0-rc.1"])
+        result = try run(validate, [], extraEnv: env.merging(["USAGEINK_TAG": "0.1.0-rc.1"], uniquingKeysWith: { _, new in new }))
+        XCTAssertNotEqual(result.status, 0, "lightweight tag should fail: \(result.output)")
+        XCTAssertTrue(result.output.contains("lightweight") || result.output.contains("non-annotated"), result.output)
+
+        try runGit(repo, ["tag", "-d", "0.1.0-rc.1"])
+        try runGit(repo, ["tag", "-a", "0.1.0-rc.1", "-m", "candidate"])
+        result = try run(validate, [], extraEnv: env.merging([
+            "USAGEINK_TAG": "0.1.0-rc.1",
+            "USAGEINK_CHECKOUT_TAG": "1",
+        ], uniquingKeysWith: { _, new in new }))
+        XCTAssertEqual(result.status, 0, result.output)
+
+        try runGit(repo, ["commit", "--allow-empty", "-m", "later"])
+        let later = try runGit(repo, ["rev-parse", "HEAD"]).output.trimmingCharacters(in: .whitespacesAndNewlines)
+        result = try run(validate, [], extraEnv: env.merging([
+            "USAGEINK_TAG": "0.1.0-rc.1",
+            "USAGEINK_CHECKOUT_TAG": "1",
+            "USAGEINK_ALLOWED_COMMIT": later,
+        ], uniquingKeysWith: { _, new in new }))
+        XCTAssertNotEqual(result.status, 0, "tag on another commit must fail: \(result.output)")
+        XCTAssertTrue(result.output.contains("not allowed commit") || result.output.contains("peels to"), result.output)
+    }
+
+    func testAttachDraftReleaseCreatesDraftAndRefusesPublishedOrImmutable() throws {
+        let dist = try makeReleaseDist(tag: "0.1.0-rc.1")
+        let fake = try installFakeGh()
+
+        var result = try runAttach(tag: "0.1.0-rc.1", dist: dist, fake: fake, mode: "missing")
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertTrue(fake.logText().contains("release create"), fake.logText())
+        XCTAssertTrue(fake.logText().contains("--draft"), fake.logText())
+        XCTAssertFalse(fake.logText().contains("--clobber"), fake.logText())
+
+        fake.resetLog()
+        result = try runAttach(tag: "0.1.0-rc.1", dist: dist, fake: fake, mode: "draft")
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertTrue(fake.logText().contains("release upload"), fake.logText())
+        XCTAssertTrue(fake.logText().contains("--clobber"), fake.logText())
+        XCTAssertFalse(fake.logText().contains("release create"), fake.logText())
+
+        fake.resetLog()
+        result = try runAttach(tag: "0.1.0-rc.1", dist: dist, fake: fake, mode: "published")
+        XCTAssertNotEqual(result.status, 0, result.output)
+        XCTAssertTrue(result.output.contains("published"), result.output)
+        XCTAssertFalse(fake.logText().contains("release upload"), fake.logText())
+        XCTAssertFalse(fake.logText().contains("release create"), fake.logText())
+        XCTAssertFalse(fake.logText().contains("--clobber"), fake.logText())
+
+        fake.resetLog()
+        result = try runAttach(tag: "0.1.0-rc.1", dist: dist, fake: fake, mode: "immutable")
+        XCTAssertNotEqual(result.status, 0, result.output)
+        XCTAssertTrue(result.output.contains("immutable"), result.output)
+        XCTAssertFalse(fake.logText().contains("release upload"), fake.logText())
+        XCTAssertFalse(fake.logText().contains("--clobber"), fake.logText())
+
+        fake.resetLog()
+        result = try runAttach(
+            tag: "0.1.0-rc.1",
+            dist: dist,
+            fake: fake,
+            mode: "missing",
+            extraEnv: ["FAKE_GH_CREATE_FAIL": "1"]
+        )
+        XCTAssertNotEqual(result.status, 0, result.output)
+        XCTAssertTrue(fake.logText().contains("release create"), fake.logText())
+        XCTAssertTrue(fake.logText().contains("--draft"), fake.logText())
+        XCTAssertFalse(fake.logText().contains("release edit"), fake.logText())
+    }
+
+    func testCIPackageGateFailsDirtyAndCISkip() throws {
+        let repo = try makeGitRepo()
+        let gate = root.appendingPathComponent("scripts/ci-package-gate.sh").path
+        let clean = try run(gate, [], extraEnv: [
+            "USAGEINK_GATE_ROOT": repo.path,
+            "USAGEINK_SKIP_PACKAGE": "0",
+            "CI": "true",
+        ])
+        XCTAssertEqual(clean.status, 0, clean.output)
+        XCTAssertTrue(clean.output.contains("package=ok-ready"), clean.output)
+
+        try "dirty".write(to: repo.appendingPathComponent("dirt.txt"), atomically: true, encoding: .utf8)
+        let dirtyCI = try run(gate, [], extraEnv: [
+            "USAGEINK_GATE_ROOT": repo.path,
+            "USAGEINK_SKIP_PACKAGE": "0",
+            "CI": "true",
+        ])
+        XCTAssertNotEqual(dirtyCI.status, 0, dirtyCI.output)
+        XCTAssertTrue(dirtyCI.output.contains("package=dirty-fail"), dirtyCI.output)
+
+        let skipCI = try run(gate, [], extraEnv: [
+            "USAGEINK_GATE_ROOT": repo.path,
+            "USAGEINK_SKIP_PACKAGE": "1",
+            "CI": "true",
+        ])
+        XCTAssertNotEqual(skipCI.status, 0, skipCI.output)
+        XCTAssertTrue(skipCI.output.contains("package=skip-forbidden-in-ci"), skipCI.output)
+        XCTAssertFalse(skipCI.output.contains("package=skipped-dirty"))
+    }
+
+    func testPublishedVerifyChecksLocalChecksumsAndRejectsSourceArchives() throws {
+        let dist = uniqueTemp()
+        let zip = dist.appendingPathComponent("UsageInk-0.1.0.app.zip")
+        try Data("payload".utf8).write(to: zip)
+        let hashResult = try run("/usr/bin/shasum", ["-a", "256", zip.lastPathComponent], extraEnv: [:], directory: dist)
+        XCTAssertEqual(hashResult.status, 0, hashResult.output)
+        try hashResult.output.write(to: dist.appendingPathComponent("SHA256SUMS"), atomically: true, encoding: .utf8)
+        try "evidence".write(
+            to: dist.appendingPathComponent("release-evidence-0.1.0.md"),
+            atomically: true,
+            encoding: .utf8
+        )
+        let fake = try installFakeGh()
+        let verify = root.appendingPathComponent("scripts/verify-published-release.sh").path
+
+        let ok = try run(verify, ["0.1.0", dist.path], extraEnv: fake.env(mode: "published"))
+        XCTAssertEqual(ok.status, 0, ok.output)
+        XCTAssertTrue(fake.logText().contains("release verify"), fake.logText())
+        XCTAssertTrue(fake.logText().contains("verify-asset"), fake.logText())
+
+        fake.resetLog()
+        try Data("tampered".utf8).write(to: zip)
+        let mismatch = try run(verify, ["0.1.0", dist.path], extraEnv: fake.env(mode: "published"))
+        XCTAssertNotEqual(mismatch.status, 0, mismatch.output)
+        XCTAssertFalse(fake.logText().contains("verify-asset"), fake.logText())
+        XCTAssertFalse(fake.logText().contains("release verify\n") || fake.logText().hasPrefix("release verify "), fake.logText())
+
+        try Data("payload".utf8).write(to: zip)
+        fake.resetLog()
+        try Data("source".utf8).write(to: dist.appendingPathComponent("repo-0.1.0.tar.gz"))
+        let source = try run(verify, ["0.1.0", dist.path], extraEnv: fake.env(mode: "published"))
+        XCTAssertNotEqual(source.status, 0, source.output)
+        XCTAssertTrue(source.output.contains("source archive"), source.output)
+        XCTAssertFalse(fake.logText().contains("verify-asset"), fake.logText())
+
+        try FileManager.default.removeItem(at: dist.appendingPathComponent("repo-0.1.0.tar.gz"))
+        fake.resetLog()
+        try Data("sourcezip".utf8).write(to: dist.appendingPathComponent("source.zip"))
+        let sourceZip = try run(verify, ["0.1.0", dist.path], extraEnv: fake.env(mode: "published"))
+        XCTAssertNotEqual(sourceZip.status, 0, sourceZip.output)
+        XCTAssertTrue(sourceZip.output.contains("non-app zip") || sourceZip.output.contains("source archive"), sourceZip.output)
+        XCTAssertFalse(fake.logText().contains("verify-asset"), fake.logText())
+    }
+
     private func suiteMap() throws -> [String: [String]] {
         let lines = try read("scripts/ci-suites.txt").components(separatedBy: .newlines)
         var mapped: [String: [String]] = [:]
@@ -350,16 +551,99 @@ final class ReleaseCandidateTests: XCTestCase {
         XCTAssertEqual(result.status, 0, result.output)
     }
 
+    private struct FakeGh {
+        var binDirectory: URL
+        var logFile: URL
+
+        func env(mode: String, extra: [String: String] = [:]) -> [String: String] {
+            var values = extra
+            values["PATH"] = binDirectory.path + ":" + (ProcessInfo.processInfo.environment["PATH"] ?? "")
+            values["FAKE_GH_LOG"] = logFile.path
+            values["FAKE_GH_MODE"] = mode
+            return values
+        }
+
+        func logText() -> String {
+            (try? String(contentsOf: logFile, encoding: .utf8)) ?? ""
+        }
+
+        func resetLog() {
+            try? Data().write(to: logFile)
+        }
+    }
+
+    private func makeGitRepo() throws -> URL {
+        let dir = uniqueTemp()
+        _ = try runGit(dir, ["init", "-q"])
+        _ = try runGit(dir, ["config", "user.email", "usageink-tests@example.com"])
+        _ = try runGit(dir, ["config", "user.name", "UsageInk Tests"])
+        try "seed\n".write(to: dir.appendingPathComponent("README"), atomically: true, encoding: .utf8)
+        _ = try runGit(dir, ["add", "README"])
+        _ = try runGit(dir, ["commit", "-qm", "seed"])
+        return dir
+    }
+
+    @discardableResult
+    private func runGit(_ repo: URL, _ arguments: [String]) throws -> (status: Int32, output: String) {
+        let result = try run("/usr/bin/git", ["-C", repo.path] + arguments)
+        XCTAssertEqual(result.status, 0, result.output)
+        return result
+    }
+
+    private func makeReleaseDist(tag: String) throws -> URL {
+        let dist = uniqueTemp()
+        try Data("zip".utf8).write(to: dist.appendingPathComponent("UsageInk-\(tag).app.zip"))
+        try "deadbeef  UsageInk-\(tag).app.zip\n".write(
+            to: dist.appendingPathComponent("SHA256SUMS"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "draft evidence\n".write(
+            to: dist.appendingPathComponent("release-evidence-\(tag).md"),
+            atomically: true,
+            encoding: .utf8
+        )
+        return dist
+    }
+
+    private func installFakeGh() throws -> FakeGh {
+        let dir = uniqueTemp()
+        let log = dir.appendingPathComponent("gh.log")
+        try Data().write(to: log)
+        let gh = dir.appendingPathComponent("gh")
+        try FileManager.default.copyItem(
+            at: root.appendingPathComponent("Tests/UsageInkTests/fixtures/fake-gh.sh"),
+            to: gh
+        )
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: gh.path)
+        return FakeGh(binDirectory: dir, logFile: log)
+    }
+
+    private func runAttach(
+        tag: String,
+        dist: URL,
+        fake: FakeGh,
+        mode: String,
+        extraEnv: [String: String] = [:]
+    ) throws -> (status: Int32, output: String) {
+        var env = fake.env(mode: mode, extra: extraEnv)
+        env["USAGEINK_TAG"] = tag
+        env["USAGEINK_DIST"] = dist.path
+        env["USAGEINK_RELEASE_NOTES"] = root.appendingPathComponent("docs/release-notes/TEMPLATE.md").path
+        return try run(root.appendingPathComponent("scripts/attach-draft-release.sh").path, [], extraEnv: env)
+    }
+
     @discardableResult
     private func run(
         _ launchPath: String,
         _ arguments: [String],
-        extraEnv: [String: String] = [:]
+        extraEnv: [String: String] = [:],
+        directory: URL? = nil
     ) throws -> (status: Int32, output: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: launchPath)
         process.arguments = arguments
-        process.currentDirectoryURL = root
+        process.currentDirectoryURL = directory ?? root
         var env = ProcessInfo.processInfo.environment
         for (key, value) in extraEnv {
             env[key] = value

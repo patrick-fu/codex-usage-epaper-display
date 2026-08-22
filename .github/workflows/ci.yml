@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -15,12 +18,19 @@ jobs:
     name: Synthetic suites
     runs-on: macos-15
     timeout-minutes: 90
+    permissions:
+      contents: read
     env:
       USAGEINK_FIXTURE_VERSION: v1
       USAGEINK_SKIP_PACKAGE: "0"
+      CI: "true"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Require a clean tree before package
+        run: |
+          set -eu
+          test -z "$(git status --porcelain)"
       - name: Run synthetic suites and package
         run: |
           set -eu
