@@ -1,0 +1,48 @@
+name: CI
+# Synthetic fixtures only. This workflow does not claim Release Ready.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  synthetic-suites:
+    name: Synthetic suites
+    runs-on: macos-15
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      USAGEINK_FIXTURE_VERSION: v1
+      USAGEINK_SKIP_PACKAGE: "0"
+      CI: "true"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Require a clean tree before package
+        run: |
+          set -eu
+          test -z "$(git status --porcelain)"
+      - name: Run synthetic suites and package
+        run: |
+          set -eu
+          if [ -x /usr/bin/lockf ]; then
+            /usr/bin/lockf -k /tmp/usageink-build-test.lock ./scripts/ci.sh
+          else
+            ./scripts/ci.sh
+          fi
+      - name: Upload package artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: usageink-ci-dist
+          path: dist/
+          if-no-files-found: warn

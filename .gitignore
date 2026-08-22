@@ -6,3 +6,8 @@ DerivedData/
 *.xcuserstate
 *.xccheckout
 *.moved-aside
+
+dist/
+*.app.zip
+SHA256SUMS
+*.xcresult
