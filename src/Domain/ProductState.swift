@@ -193,9 +193,9 @@ enum StorageStatusCopy {
             """
         case .databaseOpenFailed, .databaseIntegrityFailed, .databaseTransactionFailed:
             return """
-            UsageInk could not rebuild local activity storage. Choose Reset UsageInk Data from the menu.
+            UsageInk could not use local activity storage. Choose Rebuild Local Metrics from the menu.
 
-            UsageInk 无法重建本机活动存储。请从菜单选择重置 UsageInk 数据。
+            UsageInk 无法使用本机活动存储。请从菜单选择重建本机指标。
             """
         case .migrationFailed, .unknown:
             return nil

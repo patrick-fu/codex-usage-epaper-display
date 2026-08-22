@@ -289,11 +289,9 @@ final class ActivityStore: @unchecked Sendable {
         } catch let error as ActivityStoreError {
             lastStorageClassification = error.storageClassification
             DiagnosticsLog.emit(
-                category: .activity,
-                fields: [
-                    .failureClassification: error.storageClassification.rawValue,
-                    .canonicalState: "rebuildDerived",
-                ]
+                .activity,
+                failureClassification: error.storageClassification,
+                canonicalState: .rebuildDerived
             )
             closeDatabase()
             try removeDatabaseFiles()

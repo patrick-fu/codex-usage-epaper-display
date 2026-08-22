@@ -173,12 +173,10 @@ struct PersistenceStore: Sendable {
             switch try ProductStateCodec.decode(data) {
             case .unsupportedSchema:
                 DiagnosticsLog.emit(
-                    category: .persistence,
-                    fields: [
-                        .failureClassification: StorageClassification.stateVersionUnsupported.rawValue,
-                        .schemaVersion: "unsupported",
-                        .canonicalState: "readOnly",
-                    ]
+                    .persistence,
+                    failureClassification: .stateVersionUnsupported,
+                    canonicalState: .readOnly,
+                    schemaVersion: .unsupported
                 )
                 return .unsupportedSchema
             case .state(let state):
@@ -231,11 +229,9 @@ struct PersistenceStore: Sendable {
             try SecureStateFile.removeRegularFileIfPresent(at: quarantineURL)
             try SecureStateFile.removeRegularFileIfPresent(at: temporaryURL)
             DiagnosticsLog.emit(
-                category: .reset,
-                fields: [
-                    .canonicalState: "cleared",
-                    .schemaVersion: "1",
-                ]
+                .reset,
+                canonicalState: .cleared,
+                schemaVersion: .v1
             )
         } catch {
             throw PersistenceError.writeFailed
@@ -275,12 +271,10 @@ struct PersistenceStore: Sendable {
             return .corrupt(.default)
         }
         DiagnosticsLog.emit(
-            category: .persistence,
-            fields: [
-                .failureClassification: StorageClassification.stateCorrupt.rawValue,
-                .schemaVersion: "1",
-                .canonicalState: "quarantined",
-            ]
+            .persistence,
+            failureClassification: .stateCorrupt,
+            canonicalState: .quarantined,
+            schemaVersion: .v1
         )
         return .corrupt(.default)
     }

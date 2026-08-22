@@ -381,10 +381,18 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         dispatchPrecondition(condition: .onQueue(queue))
         transferActive = false
         clearReadySession()
+        panelTrust = .invalid
+        if ignoreDisplayCallbacks || productState.boundDisplay == nil {
+            binding = .unbound
+            bleLink = .unbound
+            automaticRefreshPending = false
+            recoveryBudgetActive = false
+            publish()
+            return
+        }
         if binding == .bound, bleLink == .ready {
             bleLink = .disconnected
         }
-        panelTrust = .invalid
         if persistedBindingIdentifier != nil {
             automaticRefreshPending = true
             if !sleeping, !recoveryBudgetActive {
@@ -438,11 +446,9 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
                 accountObservation = .unknown
                 storageClassification = nil
                 DiagnosticsLog.emit(
-                    category: .reset,
-                    fields: [
-                        .canonicalState: "idle",
-                        .schemaVersion: "1",
-                    ]
+                    .reset,
+                    canonicalState: .idle,
+                    schemaVersion: .v1
                 )
                 scheduleFreshnessCheck()
                 if needsPollForEnabledSources {
@@ -454,35 +460,33 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
                 applyLoad(store.load())
                 storageClassification = .stateWriteFailed
                 DiagnosticsLog.emit(
-                    category: .reset,
-                    fields: [
-                        .failureClassification: StorageClassification.stateWriteFailed.rawValue,
-                        .canonicalState: "failed",
-                    ]
+                    .reset,
+                    failureClassification: .stateWriteFailed,
+                    canonicalState: .failed
                 )
             }
         }
     }
 
     private func performUnbind() {
+        cancelPoll()
         abortInFlightDisplayWork()
-        link.unbind()
         var candidate = productState
         candidate.boundDisplay = nil
         candidate.setupDone = false
         candidate.refreshRecord = .default
-        persistCandidate(candidate)
+        productState = candidate
         binding = .unbound
         bleLink = .unbound
         lastBLEClassification = nil
         bindCandidates = []
         recoveryBudgetActive = false
+        persistCandidate(candidate)
+        link.unbind()
         DiagnosticsLog.emit(
-            category: .unbind,
-            fields: [
-                .canonicalState: "unbound",
-                .schemaVersion: "1",
-            ]
+            .unbind,
+            canonicalState: .unbound,
+            schemaVersion: .v1
         )
     }
 
@@ -1136,11 +1140,9 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
             refreshLocalActivity(forceScan: true)
             enqueueAutomaticRefreshAfterRebuild()
             DiagnosticsLog.emit(
-                category: .rebuild,
-                fields: [
-                    .canonicalState: "rebuilt",
-                    .schemaVersion: "1",
-                ]
+                .rebuild,
+                canonicalState: .rebuilt,
+                schemaVersion: .v1
             )
         } catch {
             localActivity = LocalActivityObservation(
@@ -1156,11 +1158,9 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
             storageClassification = activityStore.lastStorageClassification ?? .databaseOpenFailed
             refreshLocalActivity(forceScan: true)
             DiagnosticsLog.emit(
-                category: .rebuild,
-                fields: [
-                    .failureClassification: (activityStore.lastStorageClassification ?? .databaseOpenFailed).rawValue,
-                    .canonicalState: "failed",
-                ]
+                .rebuild,
+                failureClassification: activityStore.lastStorageClassification ?? .databaseOpenFailed,
+                canonicalState: .failed
             )
         }
     }

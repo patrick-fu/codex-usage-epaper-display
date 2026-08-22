@@ -273,22 +273,67 @@ final class StoreRecoveryPrivacyTests: XCTestCase {
         harness.runtime.submit(.resetUsageInkData)
         waitUntil { harness.box.snapshot?.showsFirstRunDisclosure == true }
 
+        XCTAssertFalse(DiagnosticsLog.recorded.isEmpty)
         for event in DiagnosticsLog.recorded {
-            XCTAssertTrue(Set(event.fields.keys).isSubset(of: Set(DiagnosticsField.allCases)))
-            XCTAssertEqual(DiagnosticsField.allCases.count, 12)
-            for value in event.fields.values {
+            let lines = DiagnosticsLog.publicLines(for: event)
+            XCTAssertFalse(lines.isEmpty)
+            for line in lines {
+                assertClosedDiagnosticsLine(line)
                 for token in forbiddenTokens() {
-                    XCTAssertFalse(value.contains(token), "log value \(value) leaked \(token)")
+                    XCTAssertFalse(line.contains(token), "log line \(line) leaked \(token)")
                 }
-                XCTAssertFalse(value.contains(ActivityFixtures.sourceKeyA))
-                XCTAssertFalse(value.contains("/tmp/fake-codex"))
+                XCTAssertFalse(line.contains(ActivityFixtures.sourceKeyA))
+                XCTAssertFalse(line.contains("/tmp/"))
+                XCTAssertFalse(line.contains("/Users/"))
+                XCTAssertFalse(line.contains("SECRET"))
+                XCTAssertFalse(line.contains("secret-plan"))
+                XCTAssertFalse(line.contains("usedPercent"))
             }
         }
+        try assertDiagnosticsAPIHasNoArbitraryStringEntry()
 
         let sqlite = try Data(contentsOf: harness.home.appendingPathComponent("sessions/\(ActivityFixtures.rolloutName())"))
         XCTAssertTrue(String(decoding: sqlite, as: UTF8.self).contains("SECRET_PROMPT"))
         assertStoreOmitsSecrets(harness.root, customCodexPath: nil)
         assertNoRenderArtifacts(harness.root)
+    }
+
+    func testDiagnosticsPublicLinesUseClosedTypedFields() throws {
+        let event = DiagnosticsEvent(
+            category: .persistence,
+            failureClassification: .databaseIntegrityFailed,
+            canonicalState: .rebuildDerived,
+            schemaVersion: .v1,
+            fieldPresent: true,
+            retryIndex: 2,
+            firmwareVersion: 5,
+            jsonrpcCode: -32600,
+            rpcMethod: .accountRateLimitsRead,
+            durationBucket: .oneToFiveSeconds
+        )
+        XCTAssertEqual(
+            DiagnosticsLog.publicLines(for: event),
+            [
+                "persistence",
+                "failureClassification=databaseIntegrityFailed",
+                "canonicalState=rebuildDerived",
+                "schemaVersion=1",
+                "fieldPresent=true",
+                "retryIndex=2",
+                "firmwareVersion=5",
+                "jsonrpcCode=-32600",
+                "rpcMethod=account/rateLimits/read",
+                "durationBucket=1sTo5s",
+            ]
+        )
+        for line in DiagnosticsLog.publicLines(for: event) {
+            assertClosedDiagnosticsLine(line)
+            XCTAssertFalse(line.contains("/tmp/"))
+            XCTAssertFalse(line.contains("/Users/"))
+            XCTAssertFalse(line.contains("secret-plan"))
+            XCTAssertFalse(line.contains("usedPercent"))
+        }
+        try assertDiagnosticsAPIHasNoArbitraryStringEntry()
     }
 
     func testActivityIntegrityFailureClassifiesAndRebuilds() throws {
@@ -304,6 +349,10 @@ final class StoreRecoveryPrivacyTests: XCTestCase {
             basename: ActivityFixtures.rolloutName(),
             lines: [ActivityFixtures.tokenLine(timestamp: "2026-08-22T00:00:00.000Z", input: 2, output: 2)]
         )
+        DiagnosticsLog.resetForTests()
+        var state = ProductState.default
+        state.preferences.title = "KEEP STATE"
+        try PersistenceStore(root: root).save(state)
         let store = ActivityStore(root: root)
         store.remainingIntegrityFailures = 1
         let observation = store.ingest(
@@ -316,24 +365,245 @@ final class StoreRecoveryPrivacyTests: XCTestCase {
             prior: .unknown
         )
         XCTAssertEqual(observation.todayTokens, 4)
-        XCTAssertNil(store.lastStorageClassification)
-        XCTAssertFalse(store.didRebuildDerivedDatabase)
+        XCTAssertTrue(
+            DiagnosticsLog.recorded.contains { event in
+                event.category == .activity
+                    && event.canonicalState == .rebuildDerived
+                    && event.failureClassification == .databaseIntegrityFailed
+            }
+        )
+        switch PersistenceStore(root: root).load() {
+        case .loaded(let loaded):
+            XCTAssertEqual(loaded.preferences.title, "KEEP STATE")
+        default:
+            XCTFail("product state must survive derived rebuild")
+        }
+
+        DiagnosticsLog.resetForTests()
+        let failingRoot = try ActivityFixtures.makeStoreRoot()
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: failingRoot)
+        }
+        var failingState = ProductState.default
+        failingState.preferences.title = "KEEP STATE"
+        try PersistenceStore(root: failingRoot).save(failingState)
+        let failing = ActivityStore(root: failingRoot)
+        failing.remainingIntegrityFailures = 2
+        let unavailable = failing.ingest(
+            codexHome: home,
+            pollStart: now,
+            now: now,
+            calendar: ActivityFixtures.calendar(timeZone: TimeZone(secondsFromGMT: 0)!),
+            timeZone: TimeZone(secondsFromGMT: 0)!,
+            tpsWindowMinutes: 15,
+            prior: .unknown
+        )
+        XCTAssertEqual(unavailable.availability, .unavailable)
+        XCTAssertNil(unavailable.todayTokens)
+        XCTAssertEqual(failing.lastStorageClassification, .databaseIntegrityFailed)
+        XCTAssertTrue(failing.didRebuildDerivedDatabase)
+        XCTAssertTrue(
+            DiagnosticsLog.recorded.contains { event in
+                event.category == .activity
+                    && event.canonicalState == .rebuildDerived
+                    && event.failureClassification == .databaseIntegrityFailed
+            }
+        )
+        switch PersistenceStore(root: failingRoot).load() {
+        case .loaded(let loaded):
+            XCTAssertEqual(loaded.preferences.title, "KEEP STATE")
+        default:
+            XCTFail("product state must remain after derived integrity exhaustion")
+        }
     }
 
-    func testAboutAndReadmeDiscloseRequiredBoundaries() throws {
+    func testAboutAndReadmeDiscloseEnglishChineseAndBackupExclusion() throws {
         let about = AboutCopy.bilingual(version: "0.1.0")
-        for text in [about, FirstRunDisclosure.bilingualText, try String(contentsOf: RepoRoot.url().appendingPathComponent("README.md"), encoding: .utf8)] {
-            XCTAssertTrue(text.contains("state.json"))
-            XCTAssertTrue(text.contains("activity.sqlite"))
-            XCTAssertTrue(text.contains("sessions"))
-            XCTAssertTrue(text.contains("archived_sessions"))
-            XCTAssertTrue(text.contains("token_count"))
-            XCTAssertTrue(text.contains("~/.codex"))
-            XCTAssertTrue(text.contains("Unbind") || text.contains("解除绑定"))
-            XCTAssertTrue(text.contains("telemetry") || text.contains("遥测"))
-            XCTAssertTrue(text.contains("OpenAI"))
-        }
+        let disclosure = FirstRunDisclosure.bilingualText
+        let readme = try String(
+            contentsOf: RepoRoot.url().appendingPathComponent("README.md"),
+            encoding: .utf8
+        )
         XCTAssertTrue(about.hasPrefix("Version 0.1.0"))
+        for text in [about, disclosure, readme] {
+            let parts = text.components(separatedBy: "\n\n").filter { !$0.hasPrefix("Version ") }
+            XCTAssertGreaterThanOrEqual(parts.count, 2, "missing bilingual split")
+            let english = parts.first { $0.contains("UsageInk keeps only two local stores") } ?? parts[parts.count - 2]
+            let chinese = parts.first { $0.contains("仅为当前 macOS 用户保留两个本地存储") } ?? parts[parts.count - 1]
+            XCTAssertTrue(english.contains("state.json"))
+            XCTAssertTrue(english.contains("activity.sqlite"))
+            XCTAssertTrue(english.contains("sessions"))
+            XCTAssertTrue(english.contains("archived_sessions"))
+            XCTAssertTrue(english.contains("token_count"))
+            XCTAssertTrue(english.contains("~/.codex"))
+            XCTAssertTrue(english.contains("Unbind"))
+            XCTAssertTrue(english.contains("telemetry"))
+            XCTAssertTrue(english.contains("OpenAI"))
+            XCTAssertTrue(english.contains("Backup exclusion is a request, not a Time Machine or backup guarantee"))
+            XCTAssertFalse(english.contains("重建本机指标"))
+            XCTAssertTrue(chinese.contains("state.json"))
+            XCTAssertTrue(chinese.contains("activity.sqlite"))
+            XCTAssertTrue(chinese.contains("sessions"))
+            XCTAssertTrue(chinese.contains("archived_sessions"))
+            XCTAssertTrue(chinese.contains("token_count"))
+            XCTAssertTrue(chinese.contains("~/.codex"))
+            XCTAssertTrue(chinese.contains("解除绑定"))
+            XCTAssertTrue(chinese.contains("遥测"))
+            XCTAssertTrue(chinese.contains("OpenAI"))
+            XCTAssertTrue(chinese.contains("备份排除只是应用请求，不是对时间机器或其他备份产品的保证"))
+            XCTAssertFalse(chinese.contains("Backup exclusion"))
+        }
+    }
+
+    @MainActor
+    func testDatabaseClassificationsDirectRebuildAndProductStateUsesReset() throws {
+        for classification in [
+            StorageClassification.databaseOpenFailed,
+            .databaseIntegrityFailed,
+            .databaseTransactionFailed,
+        ] {
+            let text = try XCTUnwrap(StorageStatusCopy.bilingual(for: classification))
+            let parts = text.components(separatedBy: "\n\n")
+            XCTAssertEqual(parts.count, 2, classification.rawValue)
+            XCTAssertTrue(parts[0].contains("Rebuild Local Metrics"), classification.rawValue)
+            XCTAssertFalse(parts[0].contains("Reset UsageInk Data"), classification.rawValue)
+            XCTAssertTrue(parts[1].contains("重建本机指标"), classification.rawValue)
+            XCTAssertFalse(parts[1].contains("重置 UsageInk 数据"), classification.rawValue)
+        }
+        let corrupt = try XCTUnwrap(StorageStatusCopy.bilingual(for: .stateCorrupt))
+        XCTAssertTrue(corrupt.contains("Reset UsageInk Data"))
+        XCTAssertTrue(corrupt.contains("重置 UsageInk 数据"))
+        XCTAssertFalse(corrupt.contains("Rebuild Local Metrics"))
+        XCTAssertFalse(corrupt.contains("重建本机指标"))
+        let unsupported = try XCTUnwrap(StorageStatusCopy.bilingual(for: .stateVersionUnsupported))
+        XCTAssertTrue(unsupported.contains("Reset UsageInk Data"))
+        XCTAssertFalse(unsupported.contains("Rebuild Local Metrics"))
+
+        let panel = SettingsPanelController()
+        var snapshot = RuntimeSnapshot(
+            statusSummary: "—",
+            binding: .unbound,
+            displayStyle: .quotaFocus,
+            hasReadyWakeupConfiguration: false,
+            storageClassification: .databaseIntegrityFailed
+        )
+        panel.apply(snapshot)
+        XCTAssertTrue(panel.storageStatusText.contains("Rebuild Local Metrics"))
+        XCTAssertTrue(panel.storageStatusText.contains("重建本机指标"))
+        XCTAssertFalse(panel.storageStatusText.contains("Reset UsageInk Data"))
+        XCTAssertFalse(panel.storageStatusText.contains("重置 UsageInk 数据"))
+        snapshot.storageClassification = .stateCorrupt
+        panel.apply(snapshot)
+        XCTAssertTrue(panel.storageStatusText.contains("Reset UsageInk Data"))
+        XCTAssertFalse(panel.storageStatusText.contains("Rebuild Local Metrics"))
+    }
+
+    func testUnbindDropsInFlightPollCompletion() throws {
+        let pollEntered = DispatchSemaphore(value: 0)
+        let releasePoll = DispatchSemaphore(value: 0)
+        let harness = try RecoveryHarness(now: now) { queue in
+            CodexPollingDependencies(
+                isEnabled: true,
+                appVersion: "0.1.0",
+                now: Date.init,
+                resolve: { _ in
+                    .success(CodexResolvedBinary(path: "/tmp/fake-codex", version: .minimum))
+                },
+                poll: { _, _, completion in
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        pollEntered.signal()
+                        releasePoll.wait()
+                        completion(
+                            .success(
+                                CodexUsageSnapshot(
+                                    planType: "secret-plan",
+                                    windows: [
+                                        UsageWindowObservation(
+                                            slot: .primary,
+                                            usedPercent: 41,
+                                            windowDurationMins: 300,
+                                            resetsAt: 1_800_000_000
+                                        )
+                                    ]
+                                )
+                            )
+                        )
+                    }
+                },
+                probeQueue: queue
+            )
+        }
+        try seedState(harness) { state in
+            state.boundDisplay = BoundDisplayRecord(identifier: desk.uuidString, displayName: "Desk")
+        }
+        waitStart(harness)
+        waitUntil { harness.box.snapshot?.binding == .bound }
+        XCTAssertEqual(pollEntered.wait(timeout: .now() + 1.0), .success)
+        harness.runtime.submit(.unbindDisplay)
+        waitUntil { harness.box.snapshot?.binding == .unbound }
+        releasePoll.signal()
+        waitSettled()
+        XCTAssertNotEqual(harness.box.snapshot?.account.planType, "secret-plan")
+        XCTAssertFalse(harness.box.snapshot?.account.windows.contains { $0.usedPercent == 41 } ?? false)
+        switch PersistenceStore(root: harness.root).load() {
+        case .missing:
+            break
+        case .loaded(let state):
+            XCTAssertNotEqual(state.account.planType, "secret-plan")
+            XCTAssertFalse(state.account.windows.contains { $0.usedPercent == 41 })
+        default:
+            XCTFail("unbind must not persist the late Poll")
+        }
+    }
+
+    func testUnbindDropsDisconnectRecoveryAndRefreshWriteback() throws {
+        let harness = try RecoveryHarness(now: now)
+        try seedState(harness)
+        waitStart(harness)
+        bindReady(harness, settleRefresh: false)
+        let scansBefore = harness.radio.scanCount
+        harness.radio.holdWriteAcknowledgements = true
+        harness.runtime.submit(.refreshNow)
+        waitUntil { harness.radio.writes.contains { $0.opcode == DisplayLinkUUIDs.writeImageOpcode } }
+        let unbound = waitFor(harness, "unbind-transfer") { $0.binding == .unbound && $0.bleLink == .unbound }
+        harness.runtime.submit(.unbindDisplay)
+        wait(for: [unbound], timeout: 1.0)
+        harness.radio.dropDeferredWriteAcknowledgements()
+        harness.clock.advance(15)
+        waitSettled()
+        XCTAssertEqual(harness.box.snapshot?.binding, .unbound)
+        XCTAssertEqual(harness.box.snapshot?.bleLink, .unbound)
+        XCTAssertEqual(harness.box.snapshot?.panelTrust, .invalid)
+        XCTAssertEqual(harness.radio.scanCount, scansBefore)
+        let state = try loadedState(harness)
+        XCTAssertNil(state.boundDisplay)
+        XCTAssertFalse(state.setupDone)
+        XCTAssertNil(state.refreshRecord.lastSucceededFingerprint)
+        assertNoWipeOpcode(harness)
+    }
+
+    func testUnbindPersistFailureKeepsSessionUnboundAndDoesNotRecover() throws {
+        let harness = try RecoveryHarness(now: now)
+        try seedState(harness)
+        waitStart(harness)
+        bindReady(harness)
+        harness.store.simulatedSaveError = .writeFailed
+        let scansBefore = harness.radio.scanCount
+        let unbound = waitFor(harness, "unbind-save-failed") { $0.binding == .unbound }
+        harness.runtime.submit(.unbindDisplay)
+        wait(for: [unbound], timeout: 1.0)
+        waitSettled()
+        XCTAssertEqual(harness.box.snapshot?.binding, .unbound)
+        XCTAssertEqual(harness.box.snapshot?.bleLink, .unbound)
+        XCTAssertEqual(harness.box.snapshot?.storageClassification, .stateWriteFailed)
+        XCTAssertNotEqual(harness.box.snapshot?.bleLink, .scanning)
+        XCTAssertEqual(harness.radio.scanCount, scansBefore)
+        switch PersistenceStore(root: harness.root).load() {
+        case .loaded(let state):
+            XCTAssertEqual(state.boundDisplay?.identifier, desk.uuidString)
+        default:
+            XCTFail("durable binding remains when unbind persist fails")
+        }
     }
 
     func testRestartAfterUnbindAndReset() throws {
@@ -468,7 +738,10 @@ private final class RecoveryHarness {
     let runtime: UsageInkRuntime
     private let sentinel: URL
 
-    init(now: Date) throws {
+    init(
+        now: Date,
+        makeCodex: ((DispatchQueue) -> CodexPollingDependencies)? = nil
+    ) throws {
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("usageink-recovery-\(UUID().uuidString)", isDirectory: true)
         home = try ActivityFixtures.makeHome()
@@ -494,7 +767,8 @@ private final class RecoveryHarness {
                 radio.queue = queue
                 clock.queue = queue
                 return ReadySessionCoordinator(radio: radio, clock: clock)
-            }
+            },
+            makeCodex: makeCodex
         ) { snapshot in
             box.consume(snapshot)
         }
@@ -649,6 +923,43 @@ extension StoreRecoveryPrivacyTests {
             XCTAssertFalse(name.hasSuffix(".rle"), name)
             XCTAssertFalse(name.contains("plane"), name)
         }
+    }
+
+    fileprivate func assertDiagnosticsAPIHasNoArbitraryStringEntry() throws {
+        let diagnostics = try String(
+            contentsOf: RepoRoot.url().appendingPathComponent("src/Persistence/DiagnosticsLog.swift"),
+            encoding: .utf8
+        )
+        XCTAssertFalse(diagnostics.contains("[DiagnosticsField"))
+        XCTAssertFalse(diagnostics.contains("[String:"))
+        XCTAssertFalse(diagnostics.contains("fields: ["))
+        XCTAssertTrue(diagnostics.contains("failureClassification: StorageClassification?"))
+        XCTAssertTrue(diagnostics.contains("canonicalState: DiagnosticsCanonicalState?"))
+        XCTAssertTrue(diagnostics.contains("rpcMethod: DiagnosticsRPCMethod?"))
+        let emitStart = try XCTUnwrap(diagnostics.range(of: "static func emit("))
+        let emitRest = diagnostics[emitStart.lowerBound...]
+        let emitEnd = try XCTUnwrap(emitRest.range(of: ") {"))
+        let signature = String(emitRest[..<emitEnd.lowerBound])
+        XCTAssertFalse(signature.contains("String"), signature)
+    }
+
+    fileprivate func assertClosedDiagnosticsLine(_ line: String, file: StaticString = #filePath, lineNumber: UInt = #line) {
+        let patterns = [
+            "^(persistence|activity|unbind|rebuild|reset)$",
+            "^failureClassification=(stateCorrupt|stateVersionUnsupported|stateWriteFailed|databaseOpenFailed|databaseIntegrityFailed|databaseTransactionFailed|migrationFailed|unknown)$",
+            "^canonicalState=(quarantined|readOnly|cleared|idle|failed|unbound|rebuilt|rebuildDerived)$",
+            "^schemaVersion=(1|unsupported)$",
+            "^fieldPresent=(true|false)$",
+            "^retryIndex=\\d{1,3}$",
+            "^firmwareVersion=\\d{1,3}$",
+            "^jsonrpcCode=-?\\d+$",
+            "^rpcMethod=(initialize|initialized|account/read|account/rateLimits/read)$",
+            "^durationBucket=(under1s|1sTo5s|5sTo10s|10sTo30s|over30s)$",
+        ]
+        let matched = patterns.contains { pattern in
+            line.range(of: pattern, options: .regularExpression) != nil
+        }
+        XCTAssertTrue(matched, "unexpected diagnostics line \(line)", file: file, line: lineNumber)
     }
 
     fileprivate func forbiddenTokens() -> [String] {
