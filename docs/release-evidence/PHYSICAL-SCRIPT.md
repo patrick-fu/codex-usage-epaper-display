@@ -34,7 +34,9 @@ contribute only its SHA-256.
    send advertised RLE using both colors and a full refresh. If it does not
    advertise `rle=1`, record RLE as unsupported for this tuple.
 3. Manually inspect pixels of the synthetic chart after every required transfer
-   mode. Record manual pass/fail. A completed Refresh remains best effort.
+   mode. Record manual pass/fail independently for MSB-left bit order, black-plane
+   polarity (1=white / 0=black), and red-plane polarity (0=red / 1=not-red).
+   A completed Refresh remains best effort.
 4. On a fresh install/first run, deny Bluetooth permission, then re-enable it and
    verify the honest permission-denied/recovery path. Verify documented
    `sourcePermissionDenied` when macOS denies source access.
@@ -53,7 +55,7 @@ contribute only its SHA-256.
    distinct, explicit human confirmation immediately before the write; absent that
    confirmation, the trace MUST prove no write.
 8. Exercise Unbind and Reset UsageInk Data with confirmation. Verify no `0x92`,
-   no `0x99`, no device wipe, and no mutation of `~/.codex`.
+   no `0x99`, no device wipe, and no mutation of the Codex home directory.
 9. Record measured timings against ADR 0001 defaults. If this exact tuple does not
    satisfy a default, Release Ready fails; ADR 0001 MUST be amended before a new
    RC can use a changed value.
@@ -93,7 +95,10 @@ as evidence.
 | Raw transfer | unverified |
 | Required RLE | unverified |
 | Manual pixel inspection | unverified |
-| Forbidden opcodes / ~/.codex mutation | unverified |
+| Forbidden opcodes / Codex home mutation | unverified |
+| MSB-left bit order | unverified |
+| Black plane polarity 1=white / 0=black | unverified |
+| Red plane polarity 0=red / 1=not-red | unverified |
 | Timing comparison | unverified |
 | Gate | BLOCKED |
 | Release Ready | no |

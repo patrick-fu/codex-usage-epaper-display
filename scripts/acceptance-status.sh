@@ -2,8 +2,11 @@
 # Print PREPARED/BLOCKED status for Issue #25 gates. Never claims Release Ready.
 # Never runs a real Codex binary, never creates tags, never publishes.
 set -eu
-root="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
-cd "$root"
+root="${USAGEINK_STATUS_ROOT:-}"
+if [ -z "$root" ]; then
+  root="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
+fi
+cd "$root" 2>/dev/null || true
 
 arch=$(uname -m)
 macos=$(sw_vers -productVersion 2>/dev/null || echo unverified)
@@ -16,6 +19,7 @@ docs/release-evidence/TEMPLATE.md
 scripts/run-real-codex-smoke.sh
 scripts/codex-smoke.py
 scripts/privacy-scan-evidence.sh
+scripts/privacy-scan-evidence.py
 scripts/verify-release-immutable.sh
 scripts/render-evidence-manifest.sh
 scripts/package-release.sh
@@ -29,8 +33,22 @@ for path in $required; do
   fi
 done
 
+if [ "$prepared" != "yes" ]; then
+  cat <<EOF
+# UsageInk Issue #25 acceptance status
+preparation_status: BLOCKED
+Release Ready: no
+host_arch: $arch
+host_macos: $macos
+host_row_claim: unverified
+artifacts_present: no
+EOF
+  exit 1
+fi
+
 cat <<EOF
 # UsageInk Issue #25 acceptance status
+preparation_status: PREPARED
 Release Ready: no
 automation_synthetic_ci: PREPARED
 universal_package_scripts: PREPARED

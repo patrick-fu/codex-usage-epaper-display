@@ -18,7 +18,7 @@ These may be executed without physical EPD hardware. Fresh RC evidence is still 
 
 | Gate | Owner | Status | Evidence |
 | --- | --- | --- | --- |
-| Synthetic CI suites (app-server, local-ingestion, rendering, ble-encoding, state-machine, privacy, package) | agent | PREPARED | `scripts/ci.sh`; fixture v1; no network, real Codex, `~/.codex`, or BLE |
+| Synthetic CI suites (app-server, local-ingestion, rendering, ble-encoding, state-machine, privacy, package) | agent | PREPARED | `scripts/ci.sh`; fixture v1; no network, real Codex, Codex home, or BLE |
 | Golden 15,000-byte planes, polarity, order, RLE/chunks | agent | PREPARED | synthetic tests only |
 | Universal lipo for every bundled Mach-O | agent | PREPARED | `scripts/verify-universal-app.sh` and `scripts/package-release.sh` |
 | Versioned app ZIP + SHA256SUMS | agent | PREPARED | package script; unsigned, not notarized |
@@ -60,7 +60,7 @@ Follow `docs/release-evidence/PHYSICAL-SCRIPT.md`.
 | Disconnect uses full reconnect → discover → subscribe → config → INIT | BLOCKED | unverified |
 | Mac sleep/wake during active/pending Refresh | BLOCKED | unverified |
 | External device sleep or advertisement timeout recovery | BLOCKED | unverified |
-| No `0x06`, no `0x92`, no `0x99`, no `~/.codex` mutation | BLOCKED | unverified |
+| No `0x06`, no `0x92`, no `0x99`, no Codex home mutation | BLOCKED | unverified |
 | wakeup_pin write only after distinct immediate confirmation; otherwise no-write trace | BLOCKED | unverified |
 | Unbind and Reset UsageInk Data with confirmation | BLOCKED | unverified |
 | Measured timings vs ADR 0001 defaults | BLOCKED | unverified |
@@ -104,15 +104,17 @@ Synthetic `authRequired` does not replace this smoke. A `source: fake` runner re
 | Fresh gates for that RC | BLOCKED | waiting on AC1–AC4 |
 | Annotated `0.1.0` at the identical SHA with identical checksummed assets | BLOCKED | do not create |
 | Bounded manifest attached to draft and committed on default branch without retargeting tags | BLOCKED | template only |
-| GitHub immutable release enabled/used where supported | BLOCKED | inspector prepared; no published 0.1.0 |
-| `gh release verify` and `gh release verify-asset` for every uploaded non-source asset | BLOCKED | post-publish only |
+| GitHub immutable release enabled/used where supported | BLOCKED | `immutable_result` is this sub-gate only; it does not complete AC5 |
+| Identical SHA for RC and final tags | BLOCKED | independent of immutable metadata |
+| Identical checksummed assets | BLOCKED | independent of immutable metadata |
+| `gh release verify` and `gh release verify-asset` for every uploaded non-source asset | BLOCKED | post-publish only; independent of immutable metadata |
 | Withdraw on any command failure; never rewrite immutable assets | PREPARED | scripts refuse published/immutable mutation |
 
 Do not create tags, publish a GitHub Release, or close Issue #25 from this preparation.
 
 ## Non-waivable blockers
 
-Any required CI/privacy failure; wrong plane length/polarity/order/bit order/golden; unconfirmed wakeup write; `0x92`, `0x99`, device wipe, or `~/.codex` mutation; failed physical inspection/recovery/timeout comparison; failed real Codex smoke; missing required compatibility row; missing bilingual official unsigned path; missing universal asset/checksum; raw transfer failure; advertised-RLE transfer failure.
+Any required CI/privacy failure; wrong plane length/polarity/order/bit order/golden; unconfirmed wakeup write; `0x92`, `0x99`, device wipe, or Codex home mutation; failed physical inspection/recovery/timeout comparison; failed real Codex smoke; missing required compatibility row; missing bilingual official unsigned path; missing universal asset/checksum; raw transfer failure; advertised-RLE transfer failure.
 
 ## Operator intervention
 

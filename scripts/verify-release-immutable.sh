@@ -18,6 +18,10 @@ isDraft: unverified
 isImmutable: unverified
 state: missing
 immutable_result: blocked
+ac5_same_sha: BLOCKED
+ac5_identical_checksums: BLOCKED
+ac5_gh_verify: BLOCKED
+AC5: BLOCKED
 Release Ready: no
 EOF
   exit 3
@@ -46,6 +50,10 @@ isDraft: $is_draft
 isImmutable: $is_immutable
 state: $state
 immutable_result: $result
+ac5_same_sha: BLOCKED
+ac5_identical_checksums: BLOCKED
+ac5_gh_verify: BLOCKED
+AC5: BLOCKED
 Release Ready: no
 EOF
 
