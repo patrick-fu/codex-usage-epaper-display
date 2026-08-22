@@ -105,6 +105,14 @@ final class DisconnectSleepRecoveryTests: XCTestCase {
         XCTAssertFalse(harness.radio.writes.contains { $0.opcode == DisplayLinkUUIDs.writeImageOpcode })
     }
 
+    func testStillConnectedBlackPlaneTimeoutUsesOneSameSessionRetryThenFullRecovery() {
+        assertStillConnectedPlaneTimeoutUsesOneSameSessionRetryThenFullRecovery(red: false)
+    }
+
+    func testStillConnectedRedPlaneTimeoutUsesOneSameSessionRetryThenFullRecovery() {
+        assertStillConnectedPlaneTimeoutUsesOneSameSessionRetryThenFullRecovery(red: true)
+    }
+
     func testStillConnectedRefreshTimeoutUsesOneSameSessionRetryThenFullRecovery() {
         let harness = TransferHarness()
         harness.radio.maximumWriteWithoutResponse = 20
@@ -231,10 +239,92 @@ final class DisconnectSleepRecoveryTests: XCTestCase {
         startBound(harness)
         let record = loadedState(harness).refreshRecord
         XCTAssertNotNil(record.lastSucceededFingerprint)
+        let refreshBeforeDisconnect = refreshCount(harness)
+        XCTAssertEqual(refreshBeforeDisconnect, 1)
+        harness.radio.holdWriteAcknowledgements = true
+        harness.runtime.submit(.refreshNow)
+        waitUntil {
+            self.imageWrites(harness.radio.writes).contains {
+                $0.data.count > 1 && $0.data[1] & DisplayLinkUUIDs.writeImageFlagRed == 0
+            }
+        }
+        let writesBeforeDisconnect = harness.radio.writes.count
         harness.radio.emitDisconnect(desk)
         waitUntil { harness.box.snapshot?.panelTrust == .invalid }
         XCTAssertEqual(loadedState(harness).refreshRecord.lastSucceededFingerprint, record.lastSucceededFingerprint)
         XCTAssertNotEqual(harness.box.snapshot?.bleLink, .ready)
+        harness.radio.holdWriteAcknowledgements = false
+        harness.radio.dropDeferredWriteAcknowledgements()
+        waitUntil {
+            harness.clock.scheduledDelay(id: "recovery") != nil
+                || harness.box.snapshot?.bleLink == .ready
+                || harness.radio.connectCount >= 2
+        }
+        if let delay = harness.clock.scheduledDelay(id: "recovery") {
+            XCTAssertEqual(delay, 2)
+            harness.clock.advance(delay)
+        }
+        waitUntil { harness.box.snapshot?.bleLink == .ready }
+        waitUntil { self.refreshCount(harness) == refreshBeforeDisconnect + 1 }
+        XCTAssertEqual(loadedState(harness).refreshRecord.lastSucceededFingerprint, record.lastSucceededFingerprint)
+        let resent = Array(harness.radio.writes.dropFirst(writesBeforeDisconnect))
+        assertFullHandshakeThenFrame(resent)
+        XCTAssertGreaterThanOrEqual(harness.radio.scanCount, 2)
+        XCTAssertGreaterThanOrEqual(harness.radio.connectCount, 2)
+    }
+
+    func testActiveRecoveryBudgetIgnoresManualAndPoweredOnUntilANewTriggerAfterExhaustion() throws {
+        let harness = try RecoveryRuntimeHarness(connectHangs: true)
+        harness.runtime.start()
+        waitUntil { harness.box.snapshot != nil }
+        waitUntil { harness.clock.scheduledDelay(id: "recovery") != nil || harness.radio.connectCount >= 1 }
+        if let delay = harness.clock.scheduledDelay(id: "recovery") {
+            XCTAssertEqual(delay, 2)
+            harness.clock.advance(delay)
+        }
+        waitUntil { harness.radio.connectCount == 1 }
+        XCTAssertEqual(harness.box.snapshot?.bleLink, .connecting)
+        harness.runtime.submit(.refreshNow)
+        harness.runtime.submit(.refreshNow)
+        harness.radio.setAvailability(.poweredOn)
+        waitUntil { harness.box.snapshot != nil }
+        XCTAssertEqual(harness.radio.connectCount, 1)
+        XCTAssertNil(harness.clock.scheduledDelay(id: "recovery"))
+
+        harness.clock.advance(10)
+        waitUntil { harness.box.snapshot?.bleLink == .disconnected }
+        XCTAssertEqual(harness.clock.scheduledDelay(id: "recovery"), 5)
+        harness.runtime.submit(.refreshNow)
+        harness.radio.setAvailability(.poweredOn)
+        waitUntil { harness.clock.scheduledDelay(id: "recovery") != nil }
+        XCTAssertEqual(harness.clock.scheduledDelay(id: "recovery"), 5)
+        XCTAssertEqual(harness.radio.connectCount, 1)
+
+        let waits: [TimeInterval] = [5, 15, 45, 90]
+        for (index, wait) in waits.enumerated() {
+            harness.clock.advance(wait)
+            waitUntil { harness.radio.connectCount == index + 2 }
+            if index < waits.count - 1 {
+                harness.clock.advance(10)
+                waitUntil { harness.box.snapshot?.bleLink == .disconnected || harness.box.snapshot?.bleLink == .unreachable }
+                XCTAssertEqual(harness.clock.scheduledDelay(id: "recovery"), waits[index + 1])
+            }
+        }
+        harness.clock.advance(10)
+        waitUntil { harness.box.snapshot?.bleLink == .unreachable }
+        XCTAssertEqual(harness.radio.connectCount, 5)
+
+        harness.radio.setAvailability(.poweredOn)
+        harness.clock.advance(2)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(harness.radio.connectCount, 5)
+        XCTAssertEqual(harness.box.snapshot?.bleLink, .unreachable)
+
+        harness.runtime.submit(.refreshNow)
+        waitUntil { harness.clock.scheduledDelay(id: "recovery") == 2 }
+        harness.clock.advance(2)
+        waitUntil { harness.radio.connectCount == 6 }
+        XCTAssertEqual(harness.box.snapshot?.bleLink, .connecting)
     }
 
     func testStaleDegradedFrameIsStillSentAfterRecovery() throws {
@@ -305,6 +395,126 @@ final class DisconnectSleepRecoveryTests: XCTestCase {
         XCTAssertTrue(resentImage.contains { $0.data.count > 1 && $0.data[1] & DisplayLinkUUIDs.writeImageFlagRed != 0 })
         harness.clock.advance(15)
         XCTAssertTrue(harness.completed)
+    }
+
+    private func assertStillConnectedPlaneTimeoutUsesOneSameSessionRetryThenFullRecovery(red: Bool) {
+        let harness = TransferHarness()
+        harness.radio.maximumWriteWithoutResponse = 20
+        harness.radio.maximumWriteWithResponse = 20
+        bindReady(harness)
+        harness.coordinator.confirmBoundIdentity(desk)
+        harness.radio.holdWriteAcknowledgements = true
+        XCTAssertTrue(
+            harness.coordinator.transferDisplayFrame(
+                blackPlane: Data(repeating: 0x00, count: 15_000),
+                redPlane: Data(repeating: 0xFF, count: 15_000),
+                sessionGeneration: harness.session!.generation
+            )
+        )
+        if red {
+            XCTAssertEqual(harness.radio.writes.last?.opcode, DisplayLinkUUIDs.writeImageOpcode)
+            XCTAssertEqual(
+                harness.radio.writes.last?.data.dropFirst().first.map { $0 & DisplayLinkUUIDs.writeImageFlagRed },
+                0
+            )
+            harness.radio.acknowledgeNextWrite()
+            XCTAssertEqual(harness.radio.writes.last?.opcode, DisplayLinkUUIDs.writeImageOpcode)
+            XCTAssertEqual(
+                harness.radio.writes.last?.data.dropFirst().first.map { $0 & DisplayLinkUUIDs.writeImageFlagRed },
+                DisplayLinkUUIDs.writeImageFlagRed
+            )
+        } else {
+            XCTAssertEqual(harness.radio.writes.last?.opcode, DisplayLinkUUIDs.writeImageOpcode)
+            XCTAssertEqual(
+                harness.radio.writes.last?.data.dropFirst().first.map { $0 & DisplayLinkUUIDs.writeImageFlagRed },
+                0
+            )
+        }
+        let writesBeforeTimeout = harness.radio.writes.count
+        let connectsBeforeRetry = harness.radio.connectCount
+        harness.clock.advance(30)
+        XCTAssertEqual(harness.link, .initializing)
+        XCTAssertEqual(harness.classification, .planeTimeout)
+        XCTAssertEqual(harness.radio.writes.last?.data, Data([DisplayLinkUUIDs.initOpcode]))
+        XCTAssertEqual(harness.radio.connectCount, connectsBeforeRetry)
+        harness.radio.acknowledgeNextWrite()
+        XCTAssertEqual(harness.link, .ready)
+        acknowledgeUntilRefresh(harness)
+        let retryWrites = Array(harness.radio.writes.dropFirst(writesBeforeTimeout))
+        assertSameSessionRetryFullFrame(retryWrites)
+        harness.radio.dropDeferredWriteAcknowledgements()
+        harness.clock.advance(30)
+        XCTAssertEqual(harness.failed, .refreshTimeout)
+        XCTAssertNotEqual(harness.link, .ready)
+        XCTAssertFalse(harness.completed)
+        XCTAssertEqual(harness.radio.connectCount, connectsBeforeRetry)
+        XCTAssertNil(harness.clock.scheduledDelay(id: "recovery"))
+
+        harness.coordinator.recover(identifier: desk)
+        XCTAssertEqual(harness.clock.scheduledDelay(id: "recovery"), 2)
+        XCTAssertEqual(harness.radio.connectCount, connectsBeforeRetry)
+        harness.radio.holdWriteAcknowledgements = false
+        harness.clock.advance(2)
+        XCTAssertEqual(harness.link, .ready)
+        XCTAssertEqual(harness.radio.connectCount, connectsBeforeRetry + 1)
+        XCTAssertEqual(harness.radio.writes.last?.data, Data([DisplayLinkUUIDs.initOpcode]))
+        XCTAssertEqual(harness.session?.mtu, 185)
+        let writesBeforeResend = harness.radio.writes.count
+        XCTAssertTrue(
+            harness.coordinator.transferDisplayFrame(
+                blackPlane: Data(repeating: 0x00, count: 15_000),
+                redPlane: Data(repeating: 0xFF, count: 15_000),
+                sessionGeneration: harness.session!.generation
+            )
+        )
+        assertFullFrameFromBlack(Array(harness.radio.writes.dropFirst(writesBeforeResend)))
+    }
+
+    private func acknowledgeUntilRefresh(_ harness: TransferHarness, limit: Int = 16) {
+        var safety = 0
+        while harness.radio.writes.last?.opcode != DisplayLinkUUIDs.refreshOpcode {
+            harness.radio.acknowledgeNextWrite()
+            safety += 1
+            XCTAssertLessThan(safety, limit)
+        }
+    }
+
+    private func imageWrites(_ writes: [BLEWriteRecord]) -> [BLEWriteRecord] {
+        writes.filter { $0.opcode == DisplayLinkUUIDs.writeImageOpcode }
+    }
+
+    private func assertSameSessionRetryFullFrame(_ writes: [BLEWriteRecord]) {
+        XCTAssertEqual(writes.first?.data, Data([DisplayLinkUUIDs.initOpcode]))
+        assertFullFrameFromBlack(writes)
+    }
+
+    private func assertFullHandshakeThenFrame(_ writes: [BLEWriteRecord]) {
+        XCTAssertEqual(writes.first?.data, Data([DisplayLinkUUIDs.initOpcode]))
+        assertFullFrameFromBlack(writes)
+        XCTAssertGreaterThanOrEqual(writes.filter { $0.data == Data([DisplayLinkUUIDs.initOpcode]) }.count, 1)
+    }
+
+    private func assertFullFrameFromBlack(_ writes: [BLEWriteRecord]) {
+        let image = imageWrites(writes)
+        XCTAssertFalse(image.isEmpty)
+        guard let first = image.first, first.data.count > 1 else {
+            return
+        }
+        XCTAssertEqual(first.data[1] & DisplayLinkUUIDs.writeImageFlagFirst, DisplayLinkUUIDs.writeImageFlagFirst)
+        XCTAssertEqual(first.data[1] & DisplayLinkUUIDs.writeImageFlagRed, 0)
+        let firstRedIndex = image.firstIndex { write in
+            write.data.count > 1 && write.data[1] & DisplayLinkUUIDs.writeImageFlagRed != 0
+        }
+        XCTAssertNotNil(firstRedIndex)
+        if let firstRedIndex {
+            XCTAssertGreaterThan(firstRedIndex, 0)
+            XCTAssertEqual(
+                image[firstRedIndex].data[1] & (DisplayLinkUUIDs.writeImageFlagFirst | DisplayLinkUUIDs.writeImageFlagRed),
+                DisplayLinkUUIDs.writeImageFlagFirst | DisplayLinkUUIDs.writeImageFlagRed
+            )
+        }
+        XCTAssertEqual(writes.last?.opcode, DisplayLinkUUIDs.refreshOpcode)
+        XCTAssertEqual(writes.last?.data, Data([DisplayLinkUUIDs.refreshOpcode]))
     }
 
     private func bindReady(_ harness: TransferHarness) {
