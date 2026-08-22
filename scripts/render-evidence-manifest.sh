@@ -81,25 +81,46 @@ Status: draft. This manifest does not claim Release Ready.
 
 - Date: unverified
 - Operator role: unverified
-- Architecture/OS rows: unverified
-- Real Codex smoke: unverified
+- Architecture/OS rows:
+  - arm64 latest-stable: unverified
+  - x86_64 Intel >=14: unverified
+  - latest macOS 14.x: unverified
+  - one physical bind/Refresh: unverified
+- Real Codex smoke: BLOCKED
+- Real Codex version: unverified
+- Real Codex methods: unverified
+- Real Codex field presence: unverified
+- Runtime probe/schema: unverified
 - Hardware tuple/firmware/board/panel/MTU/mode: unverified
 - post-INIT rle=1 advertisement: unverified
 - Manual synthetic-chart inspection: unverified
 - Synthetic-chart photo SHA-256: not attached
+- Physical tuple gate: BLOCKED
+- Compatibility rows: BLOCKED
 
 ## Installation/release
 
-- Gatekeeper path: documented; physical result unverified
+- Gatekeeper path: documented; physical result unverified / BLOCKED
 - Pre-publish checksum verification: ${checksum}
 - Bilingual docs: present in README, first-run, and About
 - Known limitations: disclosed
 - Stable post-publish workflow: \`.github/workflows/release.yml\` job \`verify-published\`
+- Immutable release metadata: unverified / BLOCKED
+- Final 0.1.0 tag: not created
 - Release Ready: no
 
 ## Privacy
 
-- Privacy scan: pass/fail recorded by the privacy suite only
+- Privacy scan: pass/fail recorded by \`scripts/privacy-scan-evidence.sh\`
+
+## Gate status
+
+- Automated suites/scripts: PREPARED
+- Physical tuple and recovery script: BLOCKED
+- Real Mac compatibility rows: BLOCKED
+- Real signed-in Codex smoke: BLOCKED
+- Final 0.1.0 tag and immutable GitHub Release: BLOCKED
+- Release Ready: no
 
 MANIFEST
 

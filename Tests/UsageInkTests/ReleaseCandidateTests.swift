@@ -546,6 +546,281 @@ final class ReleaseCandidateTests: XCTestCase {
         XCTAssertFalse(fake.logText().contains("verify-asset"), fake.logText())
     }
 
+
+    func testIssue25AcceptanceArtifactsStayPreparedAndBlocked() throws {
+        let checklist = try read("docs/release-acceptance/CHECKLIST.md")
+        XCTAssertTrue(checklist.contains("does not claim Release Ready"))
+        XCTAssertTrue(checklist.contains("PREPARED"))
+        XCTAssertTrue(checklist.contains("BLOCKED"))
+        for needle in [
+            "EPD-nRF5",
+            "UC8176",
+            "sourcePermissionDenied",
+            "wakeup_pin",
+            "0.1.0",
+            "immutable",
+            "Do not create tags",
+        ] {
+            XCTAssertTrue(checklist.contains(needle), needle)
+        }
+        XCTAssertFalse(checklist.contains("Release Ready: yes"))
+
+        let matrix = try read("docs/release-compatibility/MATRIX.md")
+        XCTAssertTrue(matrix.contains("arm64"))
+        XCTAssertTrue(matrix.contains("x86_64"))
+        XCTAssertTrue(matrix.contains("14.x") || matrix.contains("macOS 14"))
+        XCTAssertTrue(matrix.contains("unverified"))
+        XCTAssertTrue(matrix.contains("BLOCKED"))
+        XCTAssertTrue(matrix.contains("does not claim Release Ready"))
+
+        let physical = try read("docs/release-evidence/PHYSICAL-SCRIPT.md")
+        for needle in [
+            "black then red",
+            "rle=1",
+            "Bluetooth",
+            "sourcePermissionDenied",
+            "sleep and wake",
+            "0x06",
+            "0x92",
+            "0x99",
+            "wakeup_pin",
+            "ADR 0001",
+            "BLOCKED",
+        ] {
+            XCTAssertTrue(physical.contains(needle), needle)
+        }
+        XCTAssertFalse(physical.contains("Release Ready: yes"))
+
+        let template = try read("docs/release-evidence/TEMPLATE.md")
+        XCTAssertTrue(template.contains("Gate status"))
+        XCTAssertTrue(template.contains("BLOCKED"))
+        XCTAssertTrue(template.contains("PREPARED"))
+        XCTAssertTrue(template.contains("immutable"))
+    }
+
+    func testCIDoesNotInvokeRealCodexSmoke() throws {
+        let ci = try read("scripts/ci.sh")
+        XCTAssertTrue(ci.contains("privacy-scan-evidence.sh"))
+        XCTAssertFalse(ci.contains("run-real-codex-smoke.sh"))
+        XCTAssertFalse(ci.contains("--allow-real-codex"))
+        XCTAssertTrue(ci.contains("Release Ready is not claimed") || ci.contains("releaseReady=false"))
+    }
+
+    func testAcceptanceStatusNeverClaimsReleaseReady() throws {
+        let result = try run(root.appendingPathComponent("scripts/acceptance-status.sh").path, [])
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertTrue(result.output.contains("Release Ready: no"), result.output)
+        XCTAssertTrue(result.output.contains("physical_tuple: BLOCKED"), result.output)
+        XCTAssertTrue(result.output.contains("real_signed_in_codex_smoke: BLOCKED"), result.output)
+        XCTAssertTrue(result.output.contains("github_immutable_release: BLOCKED"), result.output)
+        XCTAssertTrue(result.output.contains("automation_synthetic_ci: PREPARED"), result.output)
+        XCTAssertFalse(result.output.contains("Release Ready: yes"), result.output)
+        XCTAssertFalse(result.output.contains("/Users/"), result.output)
+        XCTAssertFalse(result.output.contains(NSHomeDirectory()), result.output)
+    }
+
+    func testRealCodexSmokeRefusesWithoutOptIn() throws {
+        let result = try run(root.appendingPathComponent("scripts/run-real-codex-smoke.sh").path, [])
+        XCTAssertEqual(result.status, 2, result.output)
+        XCTAssertTrue(result.output.contains("refusing to touch a real Codex binary"), result.output)
+    }
+
+    func testRealCodexSmokeRecordsBoundedFieldsForFakeSignedInBinary() throws {
+        let fake = try makeFakeCodex(mode: "signed-in")
+        let outputFile = uniqueTemp().appendingPathComponent("smoke.md")
+        let result = try run(
+            root.appendingPathComponent("scripts/run-real-codex-smoke.sh").path,
+            ["--fake-codex", fake.path, "--output", outputFile.path]
+        )
+        XCTAssertEqual(result.status, 0, result.output)
+        let text = try String(contentsOf: outputFile, encoding: .utf8)
+        XCTAssertEqual(text, result.output)
+        XCTAssertTrue(text.contains("result: pass"), text)
+        XCTAssertTrue(text.contains("classification: pass"), text)
+        XCTAssertTrue(text.contains("source: fake"), text)
+        XCTAssertFalse(text.contains("source: discovered-opt-in"), text)
+        XCTAssertTrue(text.contains("codex_version: 0.147.0"), text)
+        XCTAssertTrue(text.contains("probe: pass"), text)
+        XCTAssertTrue(text.contains("schema: pass"), text)
+        XCTAssertTrue(text.contains("- initialize: present"), text)
+        XCTAssertTrue(text.contains("- initialized: sent"), text)
+        XCTAssertTrue(text.contains("- account/read: present"), text)
+        XCTAssertTrue(text.contains("- account/rateLimits/read: present"), text)
+        XCTAssertTrue(text.contains("- account.account: present"), text)
+        XCTAssertTrue(text.contains("- windows.primary: present"), text)
+        XCTAssertTrue(text.contains("Release Ready: no"), text)
+        XCTAssertFalse(text.contains("Release Ready: yes"), text)
+        XCTAssertFalse(text.contains("user@example.com"), text)
+        XCTAssertFalse(text.contains("codexHome"), text)
+        XCTAssertFalse(text.contains("usedPercent"), text)
+        XCTAssertFalse(text.contains("/forbidden/"), text)
+        XCTAssertFalse(text.contains(fake.path), text)
+        XCTAssertFalse(text.contains("/Users/"), text)
+        XCTAssertFalse(text.contains(NSHomeDirectory()), text)
+    }
+
+    func testRealCodexSmokeBlocksUnsignedInFakeBinary() throws {
+        let fake = try makeFakeCodex(mode: "auth-required")
+        let result = try run(
+            root.appendingPathComponent("scripts/run-real-codex-smoke.sh").path,
+            ["--fake-codex", fake.path]
+        )
+        XCTAssertEqual(result.status, 3, result.output)
+        XCTAssertTrue(result.output.contains("result: blocked"), result.output)
+        XCTAssertTrue(result.output.contains("classification: authRequired"), result.output)
+        XCTAssertTrue(result.output.contains("source: fake"), result.output)
+        XCTAssertTrue(result.output.contains("account.account: null"), result.output)
+        XCTAssertTrue(result.output.contains("Release Ready: no"), result.output)
+        XCTAssertFalse(result.output.contains(fake.path), result.output)
+        XCTAssertFalse(result.output.contains("user@example.com"), result.output)
+    }
+
+    func testRealCodexSmokeAllowListCanDiscoverWithoutPrintingPath() throws {
+        let fake = try makeFakeCodex(mode: "signed-in")
+        let bin = uniqueTemp()
+        let discovered = bin.appendingPathComponent("codex")
+        try FileManager.default.copyItem(at: fake, to: discovered)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: discovered.path)
+        let result = try run(
+            root.appendingPathComponent("scripts/run-real-codex-smoke.sh").path,
+            ["--allow-real-codex"],
+            extraEnv: [
+                "PATH": bin.path + ":" + (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin"),
+                "USAGEINK_CODEX_SKIP_STANDARD_PATHS": "1",
+                "HOME": uniqueTemp().path,
+            ]
+        )
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertTrue(result.output.contains("result: pass"), result.output)
+        XCTAssertTrue(result.output.contains("source: discovered-opt-in"), result.output)
+        XCTAssertFalse(result.output.contains("source: fake"), result.output)
+        XCTAssertFalse(result.output.contains(discovered.path), result.output)
+        XCTAssertFalse(result.output.contains(bin.path), result.output)
+    }
+
+    func testPrivacyScanRejectsSecretsAndAcceptsBoundedEvidence() throws {
+        let scan = root.appendingPathComponent("scripts/privacy-scan-evidence.sh").path
+        let clean = try run(scan, [])
+        XCTAssertEqual(clean.status, 0, clean.output)
+        XCTAssertTrue(clean.output.contains("privacy-scan: pass"), clean.output)
+        XCTAssertTrue(clean.output.contains("Release Ready: no"), clean.output)
+
+        let dirty = uniqueTemp().appendingPathComponent("leak.md")
+        try """
+        account email user@example.com
+        path /Users/nobody/.codex
+        Authorization: Bearer secret
+        """.write(to: dirty, atomically: true, encoding: .utf8)
+        let leaked = try run(scan, [dirty.path])
+        XCTAssertNotEqual(leaked.status, 0, leaked.output)
+        XCTAssertTrue(leaked.output.contains("privacy-scan: fail"), leaked.output)
+        XCTAssertTrue(leaked.output.contains("Release Ready: no"), leaked.output)
+    }
+
+    func testImmutableVerifierDoesNotRewriteAndReportsBlockedOrPass() throws {
+        let fake = try installFakeGh()
+        let verify = root.appendingPathComponent("scripts/verify-release-immutable.sh").path
+
+        var result = try run(verify, ["0.1.0"], extraEnv: fake.env(mode: "missing"))
+        XCTAssertEqual(result.status, 3, result.output)
+        XCTAssertTrue(result.output.contains("exists: no"), result.output)
+        XCTAssertTrue(result.output.contains("immutable_result: blocked"), result.output)
+        XCTAssertTrue(result.output.contains("Release Ready: no"), result.output)
+        XCTAssertFalse(fake.logText().contains("release create"), fake.logText())
+        XCTAssertFalse(fake.logText().contains("release upload"), fake.logText())
+
+        fake.resetLog()
+        result = try run(verify, ["0.1.0"], extraEnv: fake.env(mode: "published"))
+        XCTAssertEqual(result.status, 3, result.output)
+        XCTAssertTrue(result.output.contains("isImmutable: false"), result.output)
+        XCTAssertTrue(result.output.contains("immutable_result: blocked"), result.output)
+        XCTAssertFalse(fake.logText().contains("release upload"), fake.logText())
+
+        fake.resetLog()
+        result = try run(verify, ["0.1.0"], extraEnv: fake.env(mode: "published-immutable"))
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertTrue(result.output.contains("isImmutable: true"), result.output)
+        XCTAssertTrue(result.output.contains("immutable_result: pass"), result.output)
+        XCTAssertTrue(result.output.contains("Release Ready: no"), result.output)
+        XCTAssertTrue(fake.logText().contains("release view"), fake.logText())
+        XCTAssertFalse(fake.logText().contains("release create"), fake.logText())
+        XCTAssertFalse(fake.logText().contains("release upload"), fake.logText())
+        XCTAssertFalse(fake.logText().contains("--clobber"), fake.logText())
+    }
+
+    func testDraftEvidenceMarksHumanGatesBlocked() throws {
+        let dist = uniqueTemp()
+        let app = try makeAppBundle(architectures: ["arm64", "x86_64"])
+        let packed = try run(
+            root.appendingPathComponent("scripts/package-release.sh").path,
+            ["--version", "0.1.0-rc.1", "--output", dist.path, "--fake-app", app.path]
+        )
+        XCTAssertEqual(packed.status, 0, packed.output)
+        let manifestPath = dist.appendingPathComponent("release-evidence-0.1.0-rc.1.md")
+        let rendered = try run(
+            root.appendingPathComponent("scripts/render-evidence-manifest.sh").path,
+            [manifestPath.path],
+            extraEnv: [
+                "USAGEINK_VERSION": "0.1.0-rc.1",
+                "USAGEINK_DIST": dist.path,
+            ]
+        )
+        XCTAssertEqual(rendered.status, 0, rendered.output)
+        let text = try String(contentsOf: manifestPath, encoding: .utf8)
+        XCTAssertTrue(text.contains("Physical tuple gate: BLOCKED"), text)
+        XCTAssertTrue(text.contains("Real Codex smoke: BLOCKED"), text)
+        XCTAssertTrue(text.contains("Compatibility rows: BLOCKED"), text)
+        XCTAssertTrue(text.contains("Immutable release metadata: unverified / BLOCKED"), text)
+        XCTAssertTrue(text.contains("Automated suites/scripts: PREPARED"), text)
+        XCTAssertTrue(text.contains("Release Ready: no"), text)
+        XCTAssertFalse(text.contains("/Users/"), text)
+        let scan = try run(
+            root.appendingPathComponent("scripts/privacy-scan-evidence.sh").path,
+            [manifestPath.path]
+        )
+        XCTAssertEqual(scan.status, 0, scan.output)
+    }
+
+
+
+    private func makeFakeCodex(mode: String) throws -> URL {
+        let fake = uniqueTemp().appendingPathComponent("codex")
+        let accountReply: String
+        switch mode {
+        case "signed-in":
+            accountReply = "reply({\"id\": 2, \"result\": {\"account\": {\"type\": \"chatgpt\", \"email\": \"user@example.com\", \"planType\": \"pro\"}, \"requiresOpenaiAuth\": True}})"
+        case "auth-required":
+            accountReply = "reply({\"id\": 2, \"result\": {\"account\": None, \"requiresOpenaiAuth\": True}})"
+        default:
+            throw NSError(domain: "UsageInkTests", code: 1)
+        }
+        let script = """
+        #!/usr/bin/env python3
+        import json, sys
+        if len(sys.argv) == 2 and sys.argv[1] == "--version":
+            print("codex-cli 0.147.0")
+            sys.exit(0)
+        if sys.argv[1:] != ["app-server", "--stdio"]:
+            sys.exit(2)
+        def reply(obj):
+            sys.stdout.write(json.dumps(obj) + "\\n")
+            sys.stdout.flush()
+        for line in sys.stdin:
+            message = json.loads(line)
+            method = message.get("method")
+            if method == "initialize":
+                reply({"id": 1, "result": {"userAgent": "Codex Desktop/0.147.0", "codexHome": "/forbidden/codex-home", "platformFamily": "unix"}})
+            elif method == "account/read":
+                \(accountReply)
+            elif method == "account/rateLimits/read":
+                reply({"id": 3, "result": {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 13, "windowDurationMins": 10080, "resetsAt": 1787499508}, "secondary": None}}})
+                break
+        """
+        try script.write(to: fake, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+        return fake
+    }
+
     private func suiteMap() throws -> [String: [String]] {
         let lines = try read("scripts/ci-suites.txt").components(separatedBy: .newlines)
         var mapped: [String: [String]] = [:]

@@ -30,14 +30,14 @@ if [ "$1" = "release" ] && [ "$2" = "view" ]; then
       fi
       ;;
     .isImmutable)
-      if [ "$FAKE_GH_MODE" = "immutable" ]; then
+      if [ "$FAKE_GH_MODE" = "immutable" ] || [ "$FAKE_GH_MODE" = "published-immutable" ]; then
         echo true
       else
         echo false
       fi
       ;;
     .state)
-      if [ "$FAKE_GH_MODE" = "published" ]; then
+      if [ "$FAKE_GH_MODE" = "published" ] || [ "$FAKE_GH_MODE" = "published-immutable" ]; then
         echo PUBLISHED
       else
         echo DRAFT
