@@ -67,6 +67,9 @@ final class ReleaseCandidateTests: XCTestCase {
         XCTAssertFalse(workflow.contains("tag=\"${{ github.event.inputs.tag }}\""))
         XCTAssertFalse(workflow.contains("git checkout \"refs/tags/${{"))
         XCTAssertFalse(workflow.contains("--clobber"))
+        XCTAssertFalse(workflow.contains("unset USAGEINK_ALLOWED_COMMIT"))
+        XCTAssertTrue(workflow.contains("USAGEINK_ALLOWED_COMMIT: ${{ github.sha }}"))
+        XCTAssertTrue(workflow.contains("export USAGEINK_ALLOWED_COMMIT"))
         XCTAssertTrue(workflow.contains("permissions: {}"))
         XCTAssertTrue(workflow.contains("contents: write"))
         XCTAssertTrue(workflow.contains("contents: read"))
@@ -352,11 +355,21 @@ final class ReleaseCandidateTests: XCTestCase {
 
         try runGit(repo, ["tag", "-d", "0.1.0-rc.1"])
         try runGit(repo, ["tag", "-a", "0.1.0-rc.1", "-m", "candidate"])
+        let tagged = try runGit(repo, ["rev-parse", "HEAD"]).output.trimmingCharacters(in: .whitespacesAndNewlines)
         result = try run(validate, [], extraEnv: env.merging([
             "USAGEINK_TAG": "0.1.0-rc.1",
             "USAGEINK_CHECKOUT_TAG": "1",
+            "USAGEINK_ALLOWED_COMMIT": tagged,
         ], uniquingKeysWith: { _, new in new }))
         XCTAssertEqual(result.status, 0, result.output)
+
+        result = try run(validate, [], extraEnv: env.merging([
+            "USAGEINK_TAG": "0.1.0-rc.1",
+            "USAGEINK_CHECKOUT_TAG": "1",
+            "USAGEINK_ALLOWED_COMMIT": "",
+        ], uniquingKeysWith: { _, new in new }))
+        XCTAssertNotEqual(result.status, 0, "empty allowed commit must fail: \(result.output)")
+        XCTAssertTrue(result.output.contains("missing allowed commit"), result.output)
 
         try runGit(repo, ["commit", "--allow-empty", "-m", "later"])
         let later = try runGit(repo, ["rev-parse", "HEAD"]).output.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -366,7 +379,51 @@ final class ReleaseCandidateTests: XCTestCase {
             "USAGEINK_ALLOWED_COMMIT": later,
         ], uniquingKeysWith: { _, new in new }))
         XCTAssertNotEqual(result.status, 0, "tag on another commit must fail: \(result.output)")
-        XCTAssertTrue(result.output.contains("not allowed commit") || result.output.contains("peels to"), result.output)
+        XCTAssertTrue(result.output.contains("not allowed commit"), result.output)
+    }
+
+    func testReleaseDispatchKeepsRunShaAndRejectsHistoricalTag() throws {
+        let workflow = try read(".github/workflows/release.yml")
+        XCTAssertFalse(workflow.contains("unset USAGEINK_ALLOWED_COMMIT"))
+        XCTAssertTrue(workflow.contains("USAGEINK_ALLOWED_COMMIT: ${{ github.sha }}"))
+
+        let repo = try makeGitRepo()
+        try runGit(repo, ["tag", "-a", "0.1.0-rc.1", "-m", "candidate"])
+        let tagged = try runGit(repo, ["rev-parse", "HEAD"]).output.trimmingCharacters(in: .whitespacesAndNewlines)
+        try runGit(repo, ["commit", "--allow-empty", "-m", "later"])
+        let later = try runGit(repo, ["rev-parse", "HEAD"]).output.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let resolve = """
+        set -eu
+        if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+          export USAGEINK_TAG
+        else
+          USAGEINK_TAG="$REF_NAME"
+          export USAGEINK_TAG
+        fi
+        export USAGEINK_ALLOWED_COMMIT
+        test -n "$USAGEINK_ALLOWED_COMMIT"
+        USAGEINK_FETCH_TAGS=0 USAGEINK_CHECKOUT_TAG=1 ./scripts/validate-release-tag.sh
+        """
+        var result = try run("/bin/sh", ["-c", resolve], extraEnv: [
+            "EVENT_NAME": "workflow_dispatch",
+            "USAGEINK_TAG": "0.1.0-rc.1",
+            "REF_NAME": "main",
+            "USAGEINK_ALLOWED_COMMIT": later,
+            "USAGEINK_GIT_ROOT": repo.path,
+        ])
+        XCTAssertNotEqual(result.status, 0, result.output)
+        XCTAssertTrue(result.output.contains("not allowed commit"), result.output)
+        XCTAssertEqual(later.count, 40)
+
+        result = try run("/bin/sh", ["-c", resolve], extraEnv: [
+            "EVENT_NAME": "workflow_dispatch",
+            "USAGEINK_TAG": "0.1.0-rc.1",
+            "REF_NAME": "main",
+            "USAGEINK_ALLOWED_COMMIT": tagged,
+            "USAGEINK_GIT_ROOT": repo.path,
+        ])
+        XCTAssertEqual(result.status, 0, result.output)
     }
 
     func testAttachDraftReleaseCreatesDraftAndRefusesPublishedOrImmutable() throws {

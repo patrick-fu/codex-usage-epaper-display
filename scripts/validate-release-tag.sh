@@ -55,7 +55,11 @@ if [ "$head" != "$peeled" ]; then
 fi
 
 allowed="${USAGEINK_ALLOWED_COMMIT:-}"
-if [ -n "$allowed" ] && [ "$peeled" != "$allowed" ]; then
+if [ -z "$allowed" ]; then
+  echo "missing allowed commit" >&2
+  exit 1
+fi
+if [ "$peeled" != "$allowed" ]; then
   echo "tag $tag peels to $peeled, not allowed commit $allowed" >&2
   exit 1
 fi

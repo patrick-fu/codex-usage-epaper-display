@@ -46,12 +46,11 @@ jobs:
           set -eu
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             export USAGEINK_TAG
-            unset USAGEINK_ALLOWED_COMMIT
           else
             USAGEINK_TAG="$REF_NAME"
             export USAGEINK_TAG
-            export USAGEINK_ALLOWED_COMMIT
           fi
+          export USAGEINK_ALLOWED_COMMIT
           USAGEINK_FETCH_TAGS=1 ./scripts/validate-release-tag.sh
       - name: Package
         env:
