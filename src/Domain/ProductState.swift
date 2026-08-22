@@ -17,6 +17,9 @@ enum StorageClassification: String, Sendable, Equatable {
     case stateVersionUnsupported
     case stateCorrupt
     case stateWriteFailed
+    case databaseOpenFailed
+    case databaseIntegrityFailed
+    case databaseTransactionFailed
     case migrationFailed
     case unknown
 }
@@ -188,9 +191,21 @@ enum StorageStatusCopy {
 
             UsageInk 无法保存设置。仍显示先前已存储的状态。
             """
+        case .databaseOpenFailed, .databaseIntegrityFailed, .databaseTransactionFailed:
+            return """
+            UsageInk could not rebuild local activity storage. Choose Reset UsageInk Data from the menu.
+
+            UsageInk 无法重建本机活动存储。请从菜单选择重置 UsageInk 数据。
+            """
         case .migrationFailed, .unknown:
             return nil
         }
+    }
+}
+
+enum AboutCopy {
+    static func bilingual(version: String) -> String {
+        "Version \(version)\n\n\(FirstRunDisclosure.bilingualText)"
     }
 }
 

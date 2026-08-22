@@ -7,7 +7,7 @@ final class ModuleBoundaryTests: XCTestCase {
             "Runtime": ["Foundation"],
             "Domain": ["Foundation"],
             "Activity": ["Foundation", "Darwin", "SQLite3", "CryptoKit"],
-            "Persistence": ["Foundation", "Darwin"],
+            "Persistence": ["Foundation", "Darwin", "os"],
             "BLE": ["CoreBluetooth", "Foundation"],
             "Render": ["Foundation", "CoreGraphics", "CoreText", "CryptoKit"],
         ]
@@ -97,6 +97,21 @@ final class ModuleBoundaryTests: XCTestCase {
                     "\(file.lastPathComponent) contains \(token)"
                 )
             }
+        }
+    }
+
+    func testOSLogIsConfinedToDiagnosticsAllowlist() throws {
+        let src = RepoRoot.url().appendingPathComponent("src")
+        let files = try swiftFiles(in: src)
+        XCTAssertFalse(files.isEmpty)
+        for file in files {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            if file.lastPathComponent == "DiagnosticsLog.swift" {
+                XCTAssertTrue(text.contains("Logger(subsystem:"))
+                continue
+            }
+            XCTAssertFalse(text.contains("os_log("), file.lastPathComponent)
+            XCTAssertFalse(text.contains("Logger("), file.lastPathComponent)
         }
     }
 

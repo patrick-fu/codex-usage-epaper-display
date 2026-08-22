@@ -83,6 +83,7 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
     private var joinedScheduledPoll = false
     private var pendingDurableSave = false
     private var recoveryBudgetActive = false
+    private var ignoreDisplayCallbacks = false
 
     private static let pollTimerID = "runtime.poll"
     private static let freshnessTimerID = "runtime.freshness"
@@ -131,6 +132,16 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
             bindCandidates = []
             bluetoothBecameUnavailable = false
             refreshLocalActivity(forceScan: false)
+            if activityStore.didRebuildDerivedDatabase {
+                refreshLocalActivity(forceScan: true)
+                if !showsFirstRunDisclosure {
+                    persistLocalSourceRecord(record(from: localActivity, at: now()))
+                }
+            }
+            if let classification = activityStore.lastStorageClassification,
+               localActivity.todayTokens == nil {
+                storageClassification = classification
+            }
             if accountObservation.availability == .stale,
                productState.account.availability != .stale {
                 var candidate = productState
@@ -252,6 +263,7 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
             bindCandidates = []
             panelTrust = .invalid
             recoveryBudgetActive = false
+            ignoreDisplayCallbacks = false
             link.confirmBoundIdentity(session.identifier)
             // A first usable binding owns an initial full frame, even with degraded data.
             automaticRefreshPending = true
@@ -296,6 +308,16 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
 
     func displayLinkDidCompleteRefresh() {
         dispatchPrecondition(condition: .onQueue(queue))
+        if ignoreDisplayCallbacks || productState.boundDisplay == nil {
+            transferActive = false
+            inFlightManualRequest = false
+            queuedManualAfterTransfer = false
+            queuedAutomaticAfterTransfer = false
+            compositionSession = DisplayCompositionSession()
+            panelTrust = .invalid
+            publish()
+            return
+        }
         transferActive = false
         if inFlightManualRequest {
             manualRefreshPending = false
@@ -325,6 +347,16 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
 
     func displayLinkDidFailRefresh(_ classification: BLEClassification) {
         dispatchPrecondition(condition: .onQueue(queue))
+        if ignoreDisplayCallbacks || productState.boundDisplay == nil {
+            transferActive = false
+            inFlightManualRequest = false
+            queuedManualAfterTransfer = false
+            queuedAutomaticAfterTransfer = false
+            compositionSession = DisplayCompositionSession()
+            panelTrust = .invalid
+            publish()
+            return
+        }
         transferActive = false
         let wasManual = inFlightManualRequest
         if wasManual {
@@ -395,22 +427,45 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
             candidate.preferences = preferences
             persistCandidate(candidate, enqueueConfiguration: true)
         case .resetUsageInkData:
+            cancelPoll()
+            abortInFlightDisplayWork()
             link.unbind()
             do {
                 try activityStore.destroyDatabase()
                 try store.reset()
                 applyLoad(store.load())
                 localActivity = .unknown
-                panelTrust = .invalid
-                clearReadySession()
+                accountObservation = .unknown
+                storageClassification = nil
+                DiagnosticsLog.emit(
+                    category: .reset,
+                    fields: [
+                        .canonicalState: "idle",
+                        .schemaVersion: "1",
+                    ]
+                )
+                scheduleFreshnessCheck()
+                if needsPollForEnabledSources {
+                    startPoll()
+                } else {
+                    resetPollDeadline(from: now())
+                }
             } catch {
                 applyLoad(store.load())
                 storageClassification = .stateWriteFailed
+                DiagnosticsLog.emit(
+                    category: .reset,
+                    fields: [
+                        .failureClassification: StorageClassification.stateWriteFailed.rawValue,
+                        .canonicalState: "failed",
+                    ]
+                )
             }
         }
     }
 
     private func performUnbind() {
+        abortInFlightDisplayWork()
         link.unbind()
         var candidate = productState
         candidate.boundDisplay = nil
@@ -419,11 +474,16 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         persistCandidate(candidate)
         binding = .unbound
         bleLink = .unbound
-        clearReadySession()
         lastBLEClassification = nil
         bindCandidates = []
-        panelTrust = .invalid
         recoveryBudgetActive = false
+        DiagnosticsLog.emit(
+            category: .unbind,
+            fields: [
+                .canonicalState: "unbound",
+                .schemaVersion: "1",
+            ]
+        )
     }
 
     private func rejectReadySession() {
@@ -519,7 +579,7 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
             productState = candidate
             showsFirstRunDisclosure = false
             shouldPresentSettingsOnLaunch = false
-            storageClassification = nil
+            clearRecoverableStorageClassification()
             isPersistenceWritable = true
             if enqueueConfiguration {
                 DisplayCompositionCoordinator.applyConfiguration(
@@ -736,7 +796,7 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         do {
             try store.save(candidate)
             productState = candidate
-            storageClassification = nil
+            clearRecoverableStorageClassification()
             isPersistenceWritable = true
         } catch PersistenceError.readOnlyUnsupportedSchema {
             notePersistenceFailure(.readOnlyUnsupportedSchema)
@@ -1022,7 +1082,7 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         do {
             try store.save(candidate)
             pendingDurableSave = false
-            storageClassification = nil
+            clearRecoverableStorageClassification()
             isPersistenceWritable = true
             clock.cancel(id: Self.durableSaveTimerID)
             return true
@@ -1072,6 +1132,16 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
     private func rebuildLocalMetrics() {
         do {
             try activityStore.rebuildDatabase()
+            persistLocalSourceRecord(.default)
+            refreshLocalActivity(forceScan: true)
+            enqueueAutomaticRefreshAfterRebuild()
+            DiagnosticsLog.emit(
+                category: .rebuild,
+                fields: [
+                    .canonicalState: "rebuilt",
+                    .schemaVersion: "1",
+                ]
+            )
         } catch {
             localActivity = LocalActivityObservation(
                 availability: .unavailable,
@@ -1083,11 +1153,54 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
                 coverageComplete: false
             )
             persistLocalSourceRecord(.default)
+            storageClassification = activityStore.lastStorageClassification ?? .databaseOpenFailed
             refreshLocalActivity(forceScan: true)
+            DiagnosticsLog.emit(
+                category: .rebuild,
+                fields: [
+                    .failureClassification: (activityStore.lastStorageClassification ?? .databaseOpenFailed).rawValue,
+                    .canonicalState: "failed",
+                ]
+            )
+        }
+    }
+
+    private func enqueueAutomaticRefreshAfterRebuild() {
+        guard persistedBindingIdentifier != nil else {
             return
         }
-        persistLocalSourceRecord(.default)
-        refreshLocalActivity(forceScan: true)
+        if transferActive {
+            queuedAutomaticAfterTransfer = true
+            return
+        }
+        automaticRefreshPending = true
+        processRefreshRequest(allowAutomaticPoll: false)
+    }
+
+    private func cancelPoll() {
+        clock.cancel(id: Self.pollTimerID)
+        clock.cancel(id: Self.freshnessTimerID)
+        clock.cancel(id: Self.durableSaveTimerID)
+        codex.cancel()
+        pollGeneration &+= 1
+        pollRunning = false
+        pollTerminal = false
+        pollAttempted = false
+        joinedScheduledPoll = false
+        pendingDurableSave = false
+    }
+
+    private func abortInFlightDisplayWork() {
+        ignoreDisplayCallbacks = true
+        transferActive = false
+        inFlightManualRequest = false
+        queuedManualAfterTransfer = false
+        queuedAutomaticAfterTransfer = false
+        automaticRefreshPending = false
+        manualRefreshPending = false
+        compositionSession = DisplayCompositionSession()
+        panelTrust = .invalid
+        clearReadySession()
     }
 
     private func refreshLocalActivity(forceScan: Bool) {
@@ -1182,6 +1295,15 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         }
         ensureRecovery(resetBudget: true)
         processRefreshRequest()
+    }
+
+    private func clearRecoverableStorageClassification() {
+        switch storageClassification {
+        case .stateCorrupt, .stateVersionUnsupported:
+            return
+        default:
+            storageClassification = nil
+        }
     }
 
     private func notePersistenceFailure(_ error: PersistenceError) {

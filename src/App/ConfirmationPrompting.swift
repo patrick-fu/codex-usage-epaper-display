@@ -28,7 +28,7 @@ final class AlertConfirmationPrompt: ConfirmationPrompting {
     func confirmResetUsageInkData() -> Bool {
         confirm(
             message: "Reset UsageInk Data",
-            information: "This clears local UsageInk data. It does not change ~/.codex or the Bound Display."
+            information: "This clears local UsageInk stores and preferences. It does not change ~/.codex, device firmware, or send a display wipe."
         )
     }
 

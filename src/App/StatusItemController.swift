@@ -188,7 +188,7 @@ final class StatusItemController: NSObject {
         let alert = NSAlert()
         alert.messageText = "UsageInk"
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
-        alert.informativeText = "Version \(version)"
+        alert.informativeText = AboutCopy.bilingual(version: version)
         alert.runModal()
     }
 
