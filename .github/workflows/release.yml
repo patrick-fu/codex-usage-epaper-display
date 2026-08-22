@@ -1,0 +1,117 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "0.1.0-rc.*"
+      - "0.1.0"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing annotated tag to package as a draft
+        required: true
+        type: string
+  release:
+    types: [published]
+
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Package unsigned Universal assets
+    if: github.event_name != 'release'
+    runs-on: macos-15
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Resolve tag
+        id: meta
+        run: |
+          set -eu
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            tag="${{ github.event.inputs.tag }}"
+            git fetch --tags --force
+            git checkout "refs/tags/${tag}"
+          else
+            tag="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+      - name: Package
+        env:
+          USAGEINK_VERSION: ${{ steps.meta.outputs.tag }}
+          USAGEINK_FIXTURE_VERSION: v1
+        run: |
+          set -eu
+          if [ -x /usr/bin/lockf ]; then
+            /usr/bin/lockf -k /tmp/usageink-build-test.lock ./scripts/package-release.sh --version "$USAGEINK_VERSION"
+          else
+            ./scripts/package-release.sh --version "$USAGEINK_VERSION"
+          fi
+          ./scripts/render-evidence-manifest.sh
+      - name: Upload dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: usageink-release-dist
+          path: dist/
+      - name: Attach draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -eu
+          notes="docs/release-notes/TEMPLATE.md"
+          extra=""
+          case "$TAG" in
+            0.1.0-rc.*) extra="--prerelease" ;;
+          esac
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "dist/UsageInk-${TAG}.app.zip" \
+              dist/SHA256SUMS \
+              dist/release-evidence-"${TAG}".md \
+              --clobber
+          else
+            # Draft only. Publishing and Release Ready remain a later human gate.
+            gh release create "$TAG" \
+              --draft \
+              $extra \
+              --title "UsageInk ${TAG}" \
+              --notes-file "$notes" \
+              "dist/UsageInk-${TAG}.app.zip" \
+              dist/SHA256SUMS \
+              dist/release-evidence-"${TAG}".md
+          fi
+
+  verify-published:
+    name: Post-publish verification
+    if: github.event_name == 'release' && github.event.release.tag_name == '0.1.0'
+    runs-on: macos-15
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Fetch uploaded non-source assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p dist
+          gh release download 0.1.0 --dir dist --pattern "UsageInk-0.1.0.app.zip"
+          gh release download 0.1.0 --dir dist --pattern "SHA256SUMS"
+          gh release download 0.1.0 --dir dist --pattern "0.1.0.md" || true
+          gh release download 0.1.0 --dir dist --pattern "release-evidence-0.1.0.md" || true
+      - name: Verify uploaded non-source assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          ./scripts/verify-published-release.sh 0.1.0 dist
