@@ -70,6 +70,8 @@ done
 
 echo "CI synthetic suites passed; Release Ready is not claimed"
 
+"$root/scripts/privacy-scan-evidence.sh"
+
 gate=$("$root/scripts/ci-package-gate.sh")
 echo "$gate" >> "$summary"
 case "$gate" in

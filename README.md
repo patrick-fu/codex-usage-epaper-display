@@ -38,6 +38,19 @@ Only the exact `EPD-nRF5` + 4.2-inch 400×300 `UC8176` `BWR` tuple recorded for 
 - V1 has no automatic update, support bundle, telemetry, export, or upload.
 - Physical-device, real Codex smoke, and compatibility rows are a later Release Ready gate. This candidate does not claim Release Ready.
 
+### Release-later acceptance
+
+Issue #25 physical, compatibility, Gatekeeper, real Codex, tag, and immutable GitHub Release gates remain BLOCKED. Prepared operator artifacts:
+
+- `docs/release-acceptance/CHECKLIST.md`
+- `docs/release-compatibility/MATRIX.md`
+- `docs/release-evidence/PHYSICAL-SCRIPT.md`
+- `scripts/run-real-codex-smoke.sh`
+- `scripts/privacy-scan-evidence.sh`
+- `scripts/verify-release-immutable.sh`
+
+Do not treat this tree as Release Ready.
+
 ## 中文
 
 ### 隐私
@@ -73,3 +86,16 @@ UsageInk 仅为当前 macOS 用户保留两个本地存储：版本化产品状�
 - GitHub 资源未签名且未公证；备份排除不是对时间机器或其他备份产品的保证。
 - V1 没有自动更新、支持包、遥测、导出或上传。
 - 物理设备、真实 Codex 冒烟和兼容性行属于后续 Release Ready 门禁。当前候选不宣称 Release Ready。
+
+### 后续发布验收
+
+Issue #25 的物理设备、兼容性、Gatekeeper、真实 Codex、tag 与 GitHub immutable Release 门禁仍为 BLOCKED。已准备的操作材料：
+
+- `docs/release-acceptance/CHECKLIST.md`
+- `docs/release-compatibility/MATRIX.md`
+- `docs/release-evidence/PHYSICAL-SCRIPT.md`
+- `scripts/run-real-codex-smoke.sh`
+- `scripts/privacy-scan-evidence.sh`
+- `scripts/verify-release-immutable.sh`
+
+不要把当前树当作 Release Ready。
