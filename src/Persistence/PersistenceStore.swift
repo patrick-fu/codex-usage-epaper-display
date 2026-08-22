@@ -172,6 +172,12 @@ struct PersistenceStore: Sendable {
         do {
             switch try ProductStateCodec.decode(data) {
             case .unsupportedSchema:
+                DiagnosticsLog.emit(
+                    .persistence,
+                    failureClassification: .stateVersionUnsupported,
+                    canonicalState: .readOnly,
+                    schemaVersion: .unsupported
+                )
                 return .unsupportedSchema
             case .state(let state):
                 if let path = state.preferences.customCodexPath, !isExecutable(path) {
@@ -222,6 +228,11 @@ struct PersistenceStore: Sendable {
             try SecureStateFile.removeRegularFileIfPresent(at: stateURL)
             try SecureStateFile.removeRegularFileIfPresent(at: quarantineURL)
             try SecureStateFile.removeRegularFileIfPresent(at: temporaryURL)
+            DiagnosticsLog.emit(
+                .reset,
+                canonicalState: .cleared,
+                schemaVersion: .v1
+            )
         } catch {
             throw PersistenceError.writeFailed
         }
@@ -259,6 +270,12 @@ struct PersistenceStore: Sendable {
         } catch {
             return .corrupt(.default)
         }
+        DiagnosticsLog.emit(
+            .persistence,
+            failureClassification: .stateCorrupt,
+            canonicalState: .quarantined,
+            schemaVersion: .v1
+        )
         return .corrupt(.default)
     }
 

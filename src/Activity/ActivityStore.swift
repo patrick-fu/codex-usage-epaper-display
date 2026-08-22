@@ -6,6 +6,17 @@ enum ActivityStoreError: Error, Equatable, Sendable {
     case openFailed
     case integrityFailed
     case transactionFailed
+
+    var storageClassification: StorageClassification {
+        switch self {
+        case .openFailed:
+            return .databaseOpenFailed
+        case .integrityFailed:
+            return .databaseIntegrityFailed
+        case .transactionFailed:
+            return .databaseTransactionFailed
+        }
+    }
 }
 
 final class ActivityStore: @unchecked Sendable {
@@ -18,6 +29,9 @@ final class ActivityStore: @unchecked Sendable {
 
     var simulatedOpenFailure = false
     var simulatedQueryFailure = false
+    var remainingIntegrityFailures = 0
+    private(set) var lastStorageClassification: StorageClassification?
+    private(set) var didRebuildDerivedDatabase = false
 
     init(root: URL) {
         self.root = root
@@ -42,16 +56,15 @@ final class ActivityStore: @unchecked Sendable {
     ) -> LocalActivityObservation {
         do {
             try openOrRebuild()
+        } catch let error as ActivityStoreError {
+            lastStorageClassification = error.storageClassification
+            return databaseUnavailableObservation()
         } catch {
-            return LocalActivityObservation(
-                availability: .unavailable,
-                failure: "unknown",
-                todayTokens: nil,
-                weekTokens: nil,
-                cacheHitRate: nil,
-                tps: nil,
-                coverageComplete: false
-            )
+            lastStorageClassification = .databaseOpenFailed
+            return databaseUnavailableObservation()
+        }
+        if didRebuildDerivedDatabase {
+            return .unknown
         }
         guard let totals = try? queryTotals(
             now: now,
@@ -101,13 +114,18 @@ final class ActivityStore: @unchecked Sendable {
     ) -> LocalActivityObservation {
         do {
             try openOrRebuild()
+        } catch let error as ActivityStoreError {
+            lastStorageClassification = error.storageClassification
+            return databaseUnavailableObservation()
         } catch {
+            lastStorageClassification = .databaseOpenFailed
             return databaseUnavailableObservation()
         }
         let cursors: [String: SourceCursorRecord]
         do {
             cursors = try loadCursors()
         } catch {
+            lastStorageClassification = .databaseOpenFailed
             return databaseUnavailableObservation()
         }
         let plan = ActivityScanner.scan(
@@ -146,6 +164,7 @@ final class ActivityStore: @unchecked Sendable {
         do {
             try apply(plan, now: now)
         } catch {
+            lastStorageClassification = .databaseTransactionFailed
             return retainedObservation(
                 prior: prior,
                 failure: "unknown",
@@ -161,7 +180,14 @@ final class ActivityStore: @unchecked Sendable {
             pollStart: pollStart,
             tpsWindowMinutes: tpsWindowMinutes
         ) else {
+            lastStorageClassification = lastStorageClassification ?? .databaseOpenFailed
             return databaseUnavailableObservation()
+        }
+        didRebuildDerivedDatabase = false
+        if lastStorageClassification == .databaseIntegrityFailed
+            || lastStorageClassification == .databaseOpenFailed
+            || lastStorageClassification == .databaseTransactionFailed {
+            lastStorageClassification = nil
         }
         let lastSuccess = Int(now.timeIntervalSince1970.rounded(.towardZero))
         let availability = LocalActivityMetrics.availability(
@@ -182,6 +208,7 @@ final class ActivityStore: @unchecked Sendable {
     func rebuildDatabase() throws {
         closeDatabase()
         try removeDatabaseFiles()
+        didRebuildDerivedDatabase = true
         try openOrRebuild()
     }
 
@@ -244,6 +271,7 @@ final class ActivityStore: @unchecked Sendable {
 
     private func openOrRebuild() throws {
         if simulatedOpenFailure {
+            lastStorageClassification = .databaseOpenFailed
             throw ActivityStoreError.openFailed
         }
         try FileManager.default.createDirectory(
@@ -256,21 +284,56 @@ final class ActivityStore: @unchecked Sendable {
         do {
             try openDatabase()
             try applySchema()
-            try checkIntegrity()
+            try enforceIntegrityCheck()
             try protectSidecars()
-        } catch {
+        } catch let error as ActivityStoreError {
+            lastStorageClassification = error.storageClassification
+            DiagnosticsLog.emit(
+                .activity,
+                failureClassification: error.storageClassification,
+                canonicalState: .rebuildDerived
+            )
             closeDatabase()
-            try? removeDatabaseFiles()
+            try removeDatabaseFiles()
+            didRebuildDerivedDatabase = true
             do {
                 try openDatabase()
                 try applySchema()
-                try checkIntegrity()
+                try enforceIntegrityCheck()
+                try protectSidecars()
+            } catch let rebuildError as ActivityStoreError {
+                closeDatabase()
+                lastStorageClassification = rebuildError.storageClassification
+                throw rebuildError
+            } catch {
+                closeDatabase()
+                lastStorageClassification = .databaseOpenFailed
+                throw ActivityStoreError.openFailed
+            }
+        } catch {
+            lastStorageClassification = .databaseOpenFailed
+            closeDatabase()
+            try removeDatabaseFiles()
+            didRebuildDerivedDatabase = true
+            do {
+                try openDatabase()
+                try applySchema()
+                try enforceIntegrityCheck()
                 try protectSidecars()
             } catch {
                 closeDatabase()
+                lastStorageClassification = .databaseOpenFailed
                 throw ActivityStoreError.openFailed
             }
         }
+    }
+
+    private func enforceIntegrityCheck() throws {
+        if remainingIntegrityFailures > 0 {
+            remainingIntegrityFailures -= 1
+            throw ActivityStoreError.integrityFailed
+        }
+        try checkIntegrity()
     }
 
     private func openDatabase() throws {
@@ -580,7 +643,7 @@ final class ActivityStore: @unchecked Sendable {
         ]
         for name in names {
             let url = root.appendingPathComponent(name)
-            try? SecureStateFile.removeRegularFileIfPresent(at: url)
+            try SecureStateFile.removeRegularFileIfPresent(at: url)
         }
     }
 
