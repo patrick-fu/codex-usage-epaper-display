@@ -9,6 +9,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var statusItemController: StatusItemController!
     private(set) var settingsPanelController: SettingsPanelController!
 
+    static func main() {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            installDelegate(on: NSApplication.shared)
+        }
+        _ = NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv)
+    }
+
+    @discardableResult
+    static func installDelegate(on app: NSApplication = .shared) -> AppDelegate {
+        if let existing = app.delegate as? AppDelegate {
+            return existing
+        }
+        if let shared {
+            app.delegate = shared
+            return shared
+        }
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        return delegate
+    }
+
     override init() {
         super.init()
         if AppDelegate.shared == nil {

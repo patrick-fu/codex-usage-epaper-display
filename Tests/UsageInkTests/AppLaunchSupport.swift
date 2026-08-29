@@ -22,8 +22,7 @@ enum AppLaunchSupport {
             return existing
         }
 
-        let delegate = AppDelegate()
-        NSApp.delegate = delegate
+        let delegate = AppDelegate.installDelegate(on: NSApp)
         _ = NSApp.setActivationPolicy(.accessory)
         delegate.applicationDidFinishLaunching(
             Notification(name: NSApplication.didFinishLaunchingNotification)
