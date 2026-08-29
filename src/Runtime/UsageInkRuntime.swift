@@ -33,6 +33,19 @@ struct RuntimeSnapshot: Sendable, Equatable {
     var localActivity: LocalActivityObservation = .unknown
 }
 
+enum LaunchRuntimeIsolation {
+    static let syntheticEnvironmentKey = "USAGEINK_SYNTHETIC_RUNTIME"
+    static let syntheticEnvironmentValue = "1"
+
+    static var usesInertExternalSources: Bool {
+        let env = ProcessInfo.processInfo.environment
+        if env[syntheticEnvironmentKey] == syntheticEnvironmentValue {
+            return true
+        }
+        return env["XCTestConfigurationFilePath"] != nil
+    }
+}
+
 final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
     static let queueLabel = "com.patrickfu.UsageInk.runtime"
 
@@ -115,7 +128,7 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         self.link = makeLink?(queue) ?? NullDisplayLink()
         if let makeCodex {
             self.codex = makeCodex(queue)
-        } else if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+        } else if LaunchRuntimeIsolation.usesInertExternalSources {
             self.codex = .disabled()
         } else {
             self.codex = .live(queue: queue)

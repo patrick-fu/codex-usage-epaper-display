@@ -1,5 +1,5 @@
 import AppKit
-import CoreGraphics
+import Darwin
 import XCTest
 @testable import UsageInk
 
@@ -52,7 +52,7 @@ final class ShellLaunchTests: XCTestCase {
         XCTAssertNil(menu.item(withTitle: "Configure Wakeup Pin…"))
     }
 
-    func testStandaloneLaunchCreatesActivityStoreAndPresentsFirstRunShell() throws {
+    func testStandaloneLaunchCreatesActivityStoreWithoutTestHost() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(
             "usageink-standalone-\(UUID().uuidString)",
@@ -69,32 +69,33 @@ final class ShellLaunchTests: XCTestCase {
         let executable = try XCTUnwrap(Bundle.main.executableURL)
         XCTAssertEqual(executable.lastPathComponent, "UsageInk")
 
-        let process = Process()
-        process.executableURL = executable
-        process.environment = standaloneLaunchEnvironment(
+        let productionRoot = PersistenceLocation.productionRoot()
+        let productionExisted = fm.fileExists(atPath: productionRoot.path)
+        let productionDatabase = productionRoot.appendingPathComponent(ActivityStore.databaseFileName)
+        let productionDatabaseModified = productionModificationDate(productionDatabase)
+
+        let environment = standaloneLaunchEnvironment(
             stateRoot: stateRoot,
             codexHome: codexHome,
             home: home
         )
+        XCTAssertNil(environment["XCTestConfigurationFilePath"])
+        XCTAssertEqual(environment[LaunchRuntimeIsolation.syntheticEnvironmentKey], LaunchRuntimeIsolation.syntheticEnvironmentValue)
+        XCTAssertEqual(environment["USAGEINK_CODEX_HOME"], codexHome.path)
+        XCTAssertEqual(environment["CODEX_HOME"], codexHome.path)
+
+        let process = Process()
+        process.executableURL = executable
+        process.environment = environment
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try process.run()
-        defer {
-            if process.isRunning {
-                process.terminate()
-                process.waitUntilExit()
-            }
-        }
+        defer { terminateProcessTree(process) }
 
         let database = stateRoot.appendingPathComponent(ActivityStore.databaseFileName)
-        let launched = expectation(description: "standalone UsageInk creates activity.sqlite and a first-run shell")
+        let launched = expectation(description: "standalone UsageInk creates activity.sqlite")
         func poll() {
-            if !process.isRunning {
-                launched.fulfill()
-                return
-            }
-            let hasDatabase = fm.fileExists(atPath: database.path)
-            if hasDatabase && presentsFirstRunShell(windowsOwned(by: process.processIdentifier)) {
+            if !process.isRunning || fm.fileExists(atPath: database.path) {
                 launched.fulfill()
                 return
             }
@@ -103,15 +104,18 @@ final class ShellLaunchTests: XCTestCase {
         poll()
         wait(for: [launched], timeout: 10)
 
-        XCTAssertTrue(process.isRunning, "standalone UsageInk exited before presenting a shell")
+        XCTAssertTrue(process.isRunning, "standalone UsageInk exited before creating activity.sqlite")
         XCTAssertTrue(
             fm.fileExists(atPath: database.path),
-            "real non-TEST_HOST launch must create activity.sqlite via AppDelegate"
+            "real non-TEST_HOST launch must create activity.sqlite via AppDelegate.main"
         )
-        XCTAssertTrue(
-            presentsFirstRunShell(windowsOwned(by: process.processIdentifier)),
-            "real launch must install a status item or first-run Settings panel"
-        )
+        let children = childProcessIDs(of: process.processIdentifier)
+        XCTAssertEqual(children, [], "synthetic standalone launch must not spawn Codex or radio helper processes")
+        if productionExisted {
+            XCTAssertEqual(productionModificationDate(productionDatabase), productionDatabaseModified)
+        } else {
+            XCTAssertFalse(fm.fileExists(atPath: productionRoot.path))
+        }
     }
 
     private func standaloneLaunchEnvironment(
@@ -127,40 +131,79 @@ final class ShellLaunchTests: XCTestCase {
         }
         let tmp = home.appendingPathComponent("tmp", isDirectory: true)
         try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
-        environment["USAGEINK_STATE_ROOT"] = stateRoot.path
-        environment["USAGEINK_CODEX_HOME"] = codexHome.path
+        environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
         environment["HOME"] = home.path
         environment["TMPDIR"] = tmp.path
+        environment["USAGEINK_STATE_ROOT"] = stateRoot.path
+        environment["USAGEINK_CODEX_HOME"] = codexHome.path
+        environment["CODEX_HOME"] = codexHome.path
+        environment[LaunchRuntimeIsolation.syntheticEnvironmentKey] = LaunchRuntimeIsolation.syntheticEnvironmentValue
         return environment
     }
 
-    private func presentsFirstRunShell(_ windows: [[String: Any]]) -> Bool {
-        windows.contains { window in
-            intValue(window[kCGWindowLayer as String]) == 25
-        } || windows.contains { window in
-            intValue(window[kCGWindowLayer as String]) == 0
-                && ((window[kCGWindowName as String] as? String) == "Settings"
-                    || (window[kCGWindowName as String] as? String)?.isEmpty != false)
+    private func terminateProcessTree(_ process: Process) {
+        let root = process.processIdentifier
+        for child in childProcessIDs(of: root).reversed() {
+            kill(child, SIGTERM)
+        }
+        if process.isRunning {
+            kill(root, SIGTERM)
+            waitUntilNotRunning(process, limit: 1.0)
+        }
+        for child in childProcessIDs(of: root).reversed() {
+            kill(child, SIGKILL)
+        }
+        if process.isRunning {
+            kill(root, SIGKILL)
+            waitUntilNotRunning(process, limit: 1.0)
         }
     }
 
-    private func windowsOwned(by pid: Int32) -> [[String: Any]] {
-        guard let info = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] else {
+    private func waitUntilNotRunning(_ process: Process, limit: TimeInterval) {
+        let deadline = Date().addingTimeInterval(limit)
+        while process.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+    }
+
+    private func childProcessIDs(of parent: Int32) -> [Int32] {
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "usageink-pgrep-\(parent)-\(UUID().uuidString).txt"
+        )
+        FileManager.default.createFile(atPath: output.path, contents: Data())
+        defer { try? FileManager.default.removeItem(at: output) }
+        guard let writer = FileHandle(forWritingAtPath: output.path) else {
             return []
         }
-        return info.filter { window in
-            intValue(window[kCGWindowOwnerPID as String]) == Int(pid)
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        proc.arguments = ["-P", String(parent)]
+        proc.standardOutput = writer
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+        } catch {
+            try? writer.close()
+            return []
         }
+        let deadline = Date().addingTimeInterval(1.0)
+        while proc.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        if proc.isRunning {
+            proc.terminate()
+            Thread.sleep(forTimeInterval: 0.05)
+            if proc.isRunning {
+                kill(proc.processIdentifier, SIGKILL)
+            }
+        }
+        try? writer.close()
+        let text = (try? String(contentsOf: output, encoding: .utf8)) ?? ""
+        return text.split(whereSeparator: \.isNewline).compactMap { Int32($0) }
     }
 
-    private func intValue(_ raw: Any?) -> Int? {
-        if let value = raw as? Int {
-            return value
-        }
-        if let value = raw as? NSNumber {
-            return value.intValue
-        }
-        return nil
+    private func productionModificationDate(_ url: URL) -> Date? {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
     }
 
     private func waitForMenu(_ menu: NSMenu) {

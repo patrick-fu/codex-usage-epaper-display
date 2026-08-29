@@ -96,7 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 extension AppDelegate {
     nonisolated fileprivate static func makeDisplayLink(queue: DispatchQueue) -> DisplayLinkControlling {
-        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+        if LaunchRuntimeIsolation.usesInertExternalSources {
             return NullDisplayLink()
         }
         return ReadySessionCoordinator(
