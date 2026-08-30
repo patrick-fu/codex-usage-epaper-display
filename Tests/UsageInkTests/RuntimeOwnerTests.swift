@@ -19,6 +19,8 @@ final class RuntimeOwnerTests: XCTestCase {
         XCTAssertEqual(box.snapshot?.binding, .unbound)
         XCTAssertFalse(box.snapshot?.hasReadyWakeupConfiguration ?? true)
         XCTAssertEqual(box.snapshot?.statusSummary, "— · Local activity unknown")
+        XCTAssertEqual(box.snapshot?.previewInput?.preferences, .default)
+        XCTAssertFalse(box.snapshot?.isRefreshActive ?? true)
     }
 
     func testDisplayStyleCommandsAreSerializedOnTheRuntimeOwner() {

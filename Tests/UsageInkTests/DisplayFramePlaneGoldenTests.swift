@@ -7,7 +7,7 @@ final class DisplayFramePlaneGoldenTests: XCTestCase {
         let frame = try DisplayFrameComposer.compose(DisplayFrameFixtures.input())
         assertPlaneShape(frame)
         assertTitleAndTickerRules(frame)
-        assertHeroProgress(frame, percent: 81, fill: .red)
+        assertHeroProgress(frame, percent: 19, fill: .red)
         XCTAssertTrue(
             DisplayFrameFixtures.contains(.red, in: QuotaFocusLayout.heroRect, frame: frame)
         )
@@ -20,7 +20,7 @@ final class DisplayFramePlaneGoldenTests: XCTestCase {
         )
         assertPlaneShape(frame)
         assertTitleAndTickerRules(frame)
-        assertHeroProgress(frame, percent: 81, fill: .red)
+        assertHeroProgress(frame, percent: 19, fill: .red)
         XCTAssertTrue(
             DisplayFrameFixtures.contains(.black, in: QuotaFocusLayout.heroBadgeRect, frame: frame)
         )
@@ -173,14 +173,14 @@ enum DisplayFramePlaneGoldens {
     // frozen DisplayFrameFixtures at composedAt=1704067200, TZ=+8.
     // Independent geometry contracts in this file audit rules, progress, badge,
     // red threshold, and polarity; these digests lock the remaining bytes.
-    static let validBlackSHA256 = "40593e948a28a40298631cdd33a1c504654386c1c2387d196960b8b77495b78e"
-    static let validRedSHA256 = "74de3553ba1a1a9109c0fc8fb201c27cb383555dbc52f6a97b5f3fb829c2885b"
-    static let staleBlackSHA256 = "14e83df5111daa2ee20b0cba1ac21aa014a04f0152780882874673d91e3078d4"
-    static let staleRedSHA256 = "74de3553ba1a1a9109c0fc8fb201c27cb383555dbc52f6a97b5f3fb829c2885b"
+    static let validBlackSHA256 = "54310ae8e971dd5c9a358af1b0f8013e1ab0e63c4a0c31aad72130ba20c36541"
+    static let validRedSHA256 = "81a62c47f4f7ca04b2b31b5563adfab0a55155c1f487dd72b014a9f2ab3390d4"
+    static let staleBlackSHA256 = "c497f235fc457bd6517f81e9031004a5dacb25b43c2097a82d65231df7ef697f"
+    static let staleRedSHA256 = "81a62c47f4f7ca04b2b31b5563adfab0a55155c1f487dd72b014a9f2ab3390d4"
     static let unavailableBlackSHA256 = "74f8daf673ff1f02a5c6dd0730b1490b38fb7f68f287d666ec5a5d7f934655b1"
     static let unavailableRedSHA256 = "bfc5b164e72195f43728bf37b07bce2be21f37d3169c62437c342ce397a9826f"
-    static let balancedValidBlackSHA256 = "db3a692e8775dcada1fd43333fdd6a1f905cf039ad59a67847c09e858886e4c0"
-    static let balancedValidRedSHA256 = "159b06f13bfd71150af45cb69851eceaaeb77ad6e82ff1af9c0f83db4aed2592"
-    static let activityValidBlackSHA256 = "c79d31c2cd824a2a25b7b2b84b1197a573ee96c5774b01718fe1d864098b5b86"
-    static let activityValidRedSHA256 = "530f6def81a4ac6456f6b47c6d61f1657ec155163e782ddda390b1f64cfdcacc"
+    static let balancedValidBlackSHA256 = "f005c64ccbc0bca8bea50251108e4ab79bc4f770e76182279caf694fb29e8d10"
+    static let balancedValidRedSHA256 = "51314cb737a6bd47b1401e65f4ff30a36bb494dd495cd41381b30a32c0c224c4"
+    static let activityValidBlackSHA256 = "17585188cacc51e694e025e6c0a61468fc646d861d656db5aa1b14c89e6baa0a"
+    static let activityValidRedSHA256 = "a753e7909d602fe4665c2a79f9889b781d2a301d048dd22d400e9d7dd75301d6"
 }

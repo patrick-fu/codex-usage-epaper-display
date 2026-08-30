@@ -8,6 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var runtime: UsageInkRuntime!
     private(set) var statusItemController: StatusItemController!
     private(set) var settingsPanelController: SettingsPanelController!
+    private(set) var mainWindowController: MainWindowController!
+    private(set) var latestSnapshot: RuntimeSnapshot?
 
     static func main() {
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
@@ -38,35 +40,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if statusItemController != nil {
+        if mainWindowController != nil {
             return
         }
         PersistenceLocation.installTestHostIsolationIfNeeded()
         ActivityLocation.installTestHostIsolationIfNeeded()
-        _ = NSApp.setActivationPolicy(.accessory)
+        _ = NSApp.setActivationPolicy(.regular)
+        installMainMenu()
 
-        let settings = SettingsPanelController()
-        settingsPanelController = settings
-        let controller = StatusItemController(
-            settings: settings,
-            confirmations: AlertConfirmationPrompt()
-        )
-        statusItemController = controller
+        let controller = MainWindowController(snapshot: nil)
+        mainWindowController = controller
+        controller.openBluetoothSettings = {
+            guard let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") else {
+                return
+            }
+            NSWorkspace.shared.open(url)
+        }
 
         let sink = MainSnapshotSink { snapshot in
             controller.apply(snapshot)
+            self.statusItemController?.apply(snapshot)
+            self.settingsPanelController?.apply(snapshot)
+            self.updateDisplayMenu(snapshot)
+            self.latestSnapshot = snapshot
         }
-        let runtime = UsageInkRuntime(makeLink: Self.makeDisplayLink) { snapshot in
+        let runtimeInstance = UsageInkRuntime(makeLink: Self.makeDisplayLink) { snapshot in
             sink.publish(snapshot)
         }
-        self.runtime = runtime
-        controller.submit = { command in
-            runtime.submit(command)
+        self.runtime = runtimeInstance
+        controller.submit = { (command: RuntimeCommand) in
+            runtimeInstance.submit(command)
         }
-        settings.submit = { command in
-            runtime.submit(command)
-        }
-        runtime.start()
+        runtimeInstance.start()
         NSWorkspace.shared.notificationCenter.addObserver(
             self,
             selector: #selector(hostWillSleep),
@@ -79,6 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             name: NSWorkspace.didWakeNotification,
             object: nil
         )
+        controller.showWindow(nil as Any?)
     }
 
     @objc private func hostWillSleep() {
@@ -90,7 +96,291 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        mainWindowController?.showWindow(nil)
+        return false
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
+    }
+
+    func installLegacyTestShell() {
+        let settings = SettingsPanelController()
+        settingsPanelController = settings
+        let controller = StatusItemController(
+            settings: settings,
+            confirmations: AlertConfirmationPrompt(),
+            installsSystemStatusItem: false
+        )
+        statusItemController = controller
+        if let runtime {
+            if let snapshot = latestSnapshot {
+                controller.apply(snapshot)
+            } else {
+                controller.apply(Self.unknownSnapshot)
+            }
+            controller.submit = { command in
+                runtime.submit(command)
+            }
+            settings.submit = { command in
+                runtime.submit(command)
+            }
+        }
+    }
+
+    func connectLegacyTestShellToRuntime() {
+        guard let runtime, let controller = statusItemController, let settings = settingsPanelController else {
+            return
+        }
+        controller.submit = { command in
+            runtime.submit(command)
+        }
+        settings.submit = { command in
+            runtime.submit(command)
+        }
+    }
+
+    func deactivateLegacyTestShell() {
+        statusItemController = nil
+        settingsPanelController = nil
+    }
+
+    static var unknownSnapshot: RuntimeSnapshot {
+        RuntimeSnapshot(
+            statusSummary: StatusSummaryFormatter(language: .resolveSystem()).summary(
+                account: AccountObservation.unknown,
+                local: LocalActivityObservation.unknown,
+                displayUnavailable: false
+            ),
+            binding: .unbound,
+            displayStyle: .quotaFocus,
+            hasReadyWakeupConfiguration: false
+        )
+    }
+
+    func updateDisplayMenu(_ snapshot: RuntimeSnapshot) {
+        guard let displayMenu = NSApp.mainMenu?.item(withTitle: "Display")?.submenu else {
+            return
+        }
+        displayMenu.items.filter { $0.action != nil }.forEach { $0.target = self }
+        displayMenu.item(withTitle: "Display Style")?.submenu?.items.forEach { $0.target = self }
+        displayMenu.item(withTitle: "Find and Bind Display…")?.isHidden = snapshot.binding != .unbound
+        displayMenu.item(withTitle: "Find and Bind Display…")?.isEnabled = snapshot.binding == .unbound
+        displayMenu.item(withTitle: "Unbind Display…")?.isHidden = snapshot.binding != .bound
+        displayMenu.item(withTitle: "Find and Bind Display…")?.keyEquivalent = snapshot.binding == .unbound ? "b" : ""
+        displayMenu.item(withTitle: "Unbind Display…")?.keyEquivalent = snapshot.binding == .bound ? "b" : ""
+        displayMenu.item(withTitle: "Refresh Now")?.isEnabled = snapshot.binding == .bound
+        for style in DisplayStyle.allCases {
+            displayMenu
+                .item(withTitle: "Display Style")?
+                .submenu?
+                .item(withTitle: style.menuTitle)?
+                .state = style == snapshot.displayStyle ? .on : .off
+        }
+        displayMenu.item(withTitle: "Configure Wakeup Pin…")?.isHidden = !snapshot.hasReadyWakeupConfiguration
+        displayMenu.item(withTitle: "Configure Wakeup Pin…")?.isEnabled = snapshot.hasReadyWakeupConfiguration
+    }
+
+    @objc private func refreshNow() {
+        runtime.submit(.refreshNow)
+    }
+
+    @objc private func findAndBindDisplay() {
+        mainWindowController.showWindow(nil)
+        mainWindowController.findAndBindDisplay()
+    }
+
+    @objc private func unbindDisplay() {
+        if AlertConfirmationPrompt().confirmUnbindDisplay() {
+            runtime.submit(.unbindDisplay)
+        }
+    }
+
+    @objc private func selectBalanced() {
+        runtime.submit(.setDisplayStyle(.balanced))
+    }
+
+    @objc private func selectQuotaFocus() {
+        runtime.submit(.setDisplayStyle(.quotaFocus))
+    }
+
+    @objc private func selectActivityFocus() {
+        runtime.submit(.setDisplayStyle(.activityFocus))
+    }
+
+    @objc private func configureWakeupPin() {
+        guard let configuration = mainWindowController?.snapshotConfiguration,
+              let pin = AlertConfirmationPrompt().requestWakeupPinValue(current: configuration.pin),
+              WakeupPin.isAllowed(pin),
+              AlertConfirmationPrompt().confirmWakeupPinChange(from: configuration.pin, to: pin) else {
+            return
+        }
+        runtime.submit(
+            .configureWakeupPin(
+                WakeupPinWriteRequest(
+                    pin: pin,
+                    sessionGeneration: configuration.sessionGeneration,
+                    configDigest: configuration.configDigest
+                )
+            )
+        )
+    }
+
+    @objc private func rebuildLocalMetrics() {
+        if AlertConfirmationPrompt().confirmRebuildLocalMetrics() {
+            runtime.submit(.rebuildLocalMetrics)
+        }
+    }
+
+    @objc private func resetUsageInkData() {
+        if AlertConfirmationPrompt().confirmResetUsageInkData() {
+            runtime.submit(.resetUsageInkData)
+        }
+    }
+
+    @objc private func showAbout() {
+        let alert = NSAlert()
+        alert.messageText = "UsageInk"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
+        alert.informativeText = AboutCopy.bilingual(version: version)
+        alert.runModal()
+    }
+
+    @objc private func showSettings() {
+        mainWindowController.selectSection(.settings)
+        mainWindowController.showWindow(nil)
+    }
+
+    @objc private func showOverview() {
+        mainWindowController.selectSection(.overview)
+        mainWindowController.showWindow(nil)
+    }
+
+    @objc private func showDisplayDiagnostics() {
+        mainWindowController.selectSection(.diagnostics)
+        mainWindowController.showWindow(nil)
+    }
+
+    @objc private func showMainWindow() {
+        mainWindowController.showWindow(nil)
+    }
+
+    @objc private func showHelp() {
+        let alert = NSAlert()
+        alert.messageText = "UsageInk Help"
+        alert.informativeText = "UsageInk 的帮助内容将在后续版本补充。"
+        alert.runModal()
+    }
+
+    private func installMainMenu() {
+        let mainMenu = NSMenu()
+        let topLevelTitles = ["UsageInk", "File", "Edit", "View", "Display", "Window", "Help"]
+        let menus: [String: NSMenu] = Dictionary(uniqueKeysWithValues: topLevelTitles.map { title in
+            let menu = NSMenu(title: title)
+            return (title, menu)
+        })
+
+        let appMenu = menus["UsageInk"]!
+        appMenu.addItem(withTitle: "About UsageInk", action: #selector(showAbout), keyEquivalent: "")
+        appMenu.items[0].target = self
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
+        appMenu.items.last?.target = self
+        appMenu.addItem(.separator())
+        let hide = appMenu.addItem(withTitle: "Hide UsageInk", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        hide.target = NSApp
+        let hideOthers = appMenu.addItem(
+            withTitle: "Hide Others",
+            action: #selector(NSApplication.hideOtherApplications(_:)),
+            keyEquivalent: "h"
+        )
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        hideOthers.target = NSApp
+        let showAll = appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        showAll.target = NSApp
+        appMenu.addItem(.separator())
+        let quit = appMenu.addItem(withTitle: "Quit UsageInk", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        quit.target = NSApp
+
+        let fileMenu = menus["File"]!
+        fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+
+        let editMenu = menus["Edit"]!
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+
+        let viewMenu = menus["View"]!
+        let overview = viewMenu.addItem(withTitle: "Overview", action: #selector(showOverview), keyEquivalent: "1")
+        overview.target = self
+        let diagnostics = viewMenu.addItem(
+            withTitle: "Display Diagnostics…",
+            action: #selector(showDisplayDiagnostics),
+            keyEquivalent: "d"
+        )
+        diagnostics.target = self
+
+        let displayMenu = menus["Display"]!
+        displayMenu.addItem(withTitle: "Refresh Now", action: #selector(refreshNow), keyEquivalent: "r")
+        displayMenu.addItem(
+            withTitle: "Find and Bind Display…",
+            action: #selector(findAndBindDisplay),
+            keyEquivalent: "b"
+        )
+        displayMenu.addItem(
+            withTitle: "Unbind Display…",
+            action: #selector(unbindDisplay),
+            keyEquivalent: ""
+        )
+        for index in 0...2 {
+            displayMenu.items[index].target = self
+        }
+        let styleMenu = NSMenu(title: "Display Style")
+        styleMenu.addItem(withTitle: "Balanced", action: #selector(selectBalanced), keyEquivalent: "")
+        styleMenu.addItem(withTitle: "Quota Focus", action: #selector(selectQuotaFocus), keyEquivalent: "")
+        styleMenu.addItem(withTitle: "Activity Focus", action: #selector(selectActivityFocus), keyEquivalent: "")
+        styleMenu.items.forEach { $0.target = self }
+        let styleItem = NSMenuItem(title: "Display Style", action: nil, keyEquivalent: "")
+        styleItem.submenu = styleMenu
+        displayMenu.addItem(styleItem)
+        displayMenu.addItem(
+            withTitle: "Configure Wakeup Pin…",
+            action: #selector(configureWakeupPin),
+            keyEquivalent: ""
+        )
+        displayMenu.addItem(
+            withTitle: "Rebuild Local Metrics…",
+            action: #selector(rebuildLocalMetrics),
+            keyEquivalent: ""
+        )
+        displayMenu.addItem(
+            withTitle: "Reset UsageInk Data…",
+            action: #selector(resetUsageInkData),
+            keyEquivalent: ""
+        )
+        displayMenu.items.filter { $0.action != nil }.forEach { $0.target = self }
+        displayMenu.items[1].keyEquivalent = "b"
+
+        let windowMenu = menus["Window"]!
+        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(.separator())
+        let showWindow = windowMenu.addItem(withTitle: "UsageInk", action: #selector(showMainWindow), keyEquivalent: "")
+        showWindow.target = self
+
+        let help = menus["Help"]!.addItem(withTitle: "UsageInk Help", action: #selector(showHelp), keyEquivalent: "?")
+        help.target = self
+
+        for title in topLevelTitles {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.submenu = menus[title]
+            mainMenu.addItem(item)
+        }
+        NSApp.mainMenu = mainMenu
+        NSApp.windowsMenu = windowMenu
+        displayMenu.item(withTitle: "Refresh Now")?.isEnabled = false
+        displayMenu.item(withTitle: "Find and Bind Display…")?.isEnabled = false
+        displayMenu.item(withTitle: "Unbind Display…")?.isHidden = true
+        displayMenu.item(withTitle: "Configure Wakeup Pin…")?.isHidden = true
     }
 }
 

@@ -83,6 +83,23 @@ enum DisplayCopy {
         return roundHalfAwayFromZero(value)
     }
 
+    static func remainingQuotaPercent(fromUsedPercent usedPercent: Double) -> (used: Int, remaining: Int)? {
+        guard usedPercent.isFinite, (0...100).contains(usedPercent) else {
+            return nil
+        }
+        let used = roundHalfAwayFromZero(usedPercent)
+        return (used, min(max(100 - used, 0), 100))
+    }
+
+    static func remainingQuotaText(_ remaining: Int, language: ResolvedInterfaceLanguage) -> String {
+        switch language {
+        case .english:
+            return "\(remaining)% left"
+        case .simplifiedChinese:
+            return "\(remaining)% 剩余"
+        }
+    }
+
     static func formatTokens(_ value: Int) -> String {
         MetricFormatting.formatTokens(value)
     }

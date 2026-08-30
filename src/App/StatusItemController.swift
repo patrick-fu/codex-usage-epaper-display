@@ -2,7 +2,9 @@ import AppKit
 
 @MainActor
 final class StatusItemController: NSObject {
-    private let statusItem: NSStatusItem
+    private(set) var installsSystemStatusItem: Bool
+    private let statusItem: NSStatusItem?
+    private let fallbackMenu = NSMenu()
     private let settings: SettingsPanelController
     private let confirmations: ConfirmationPrompting
     private let bindPanel: BindScanPanelController
@@ -17,20 +19,24 @@ final class StatusItemController: NSObject {
     init(
         settings: SettingsPanelController,
         confirmations: ConfirmationPrompting,
-        bindPanel: BindScanPanelController = BindScanPanelController()
+        bindPanel: BindScanPanelController = BindScanPanelController(),
+        installsSystemStatusItem: Bool = true
     ) {
-        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        self.installsSystemStatusItem = installsSystemStatusItem
+        self.statusItem = installsSystemStatusItem
+            ? NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+            : nil
         self.settings = settings
         self.confirmations = confirmations
         self.bindPanel = bindPanel
         super.init()
-        statusItem.button?.image = NSImage(systemSymbolName: "display", accessibilityDescription: "UsageInk")
-        statusItem.button?.image?.isTemplate = true
-        statusItem.menu = NSMenu()
+        statusItem?.button?.image = NSImage(systemSymbolName: "display", accessibilityDescription: "UsageInk")
+        statusItem?.button?.image?.isTemplate = true
+        statusItem?.menu = fallbackMenu
     }
 
     var menu: NSMenu? {
-        statusItem.menu
+        statusItem?.menu ?? fallbackMenu
     }
 
     var isSettingsVisible: Bool {
@@ -60,7 +66,7 @@ final class StatusItemController: NSObject {
     }
 
     private func rebuildMenu() {
-        guard let snapshot, let menu else {
+        guard let snapshot, let menu = self.menu else {
             return
         }
         menu.removeAllItems()

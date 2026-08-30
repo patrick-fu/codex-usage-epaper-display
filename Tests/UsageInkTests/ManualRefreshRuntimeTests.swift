@@ -4,6 +4,20 @@ import XCTest
 final class ManualRefreshRuntimeTests: XCTestCase {
     private let desk = UUID(uuidString: "E621E1F8-C36C-495A-93FC-0C247A3E6E5F")!
 
+    func testSnapshotReportsRefreshActiveDuringRealPollAndTransferWork() throws {
+        let gate = DispatchSemaphore(value: 0)
+        let harness = try RefreshRuntimeHarness(codex: .hangThenPro(gate: gate))
+        let active = waitFor(harness, "active poll") {
+            $0.isRefreshActive && $0.previewInput != nil
+        }
+        harness.runtime.start()
+        wait(for: [active], timeout: 1.0)
+
+        gate.signal()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertNotNil(harness.box.snapshot?.previewInput)
+    }
+
     func testManualRefreshTransfersEvenWhenFingerprintIsUnchangedAndRecordsSuccessAfterObservation() throws {
         let harness = try RefreshRuntimeHarness()
         waitStart(harness)

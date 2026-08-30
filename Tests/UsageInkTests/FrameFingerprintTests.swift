@@ -36,7 +36,7 @@ final class FrameFingerprintTests: XCTestCase {
         assertField(visible[1], "id", .string("plan"))
         assertField(visible[2], "id", .string("quota.secondary"))
         assertField(visible[2], "role", .string("hero"))
-        assertField(visible[2], "value", .string("81%"))
+        assertField(visible[2], "value", .string("19% left"))
         assertField(visible[2], "windowDurationMins", .string("10080"))
         assertField(
             visible[2],

@@ -5,20 +5,160 @@ import XCTest
 
 @MainActor
 final class ShellLaunchTests: XCTestCase {
-    func testLaunchUsesAccessoryPolicyWithoutAMainWindow() throws {
-        let delegate = try AppLaunchSupport.bootstrapShell()
-        XCTAssertEqual(NSApp.activationPolicy(), .accessory)
-        let controller = try XCTUnwrap(delegate.statusItemController)
-        let menu = try XCTUnwrap(controller.menu)
-        waitForMenu(menu)
-        let titledWindows = NSApp.windows.filter { window in
-            window.isVisible && window.styleMask.contains(.titled)
+    func testLaunchUsesRegularDockPolicyWithOneMainWindow() throws {
+        let delegate = try AppLaunchSupport.bootstrapShell(includeLegacyStatusMenu: false)
+        XCTAssertEqual(NSApp.activationPolicy(), .regular)
+        let mainWindows = NSApp.windows.filter { window in
+            window.identifier?.rawValue == "usageink.main"
+                && window.isVisible
+                && window.styleMask.contains(.titled)
         }
-        XCTAssertLessThanOrEqual(titledWindows.count, 1)
-        for window in titledWindows {
-            XCTAssertTrue(window is NSPanel)
-            XCTAssertEqual(window.identifier, SettingsPanelController.windowIdentifier)
+        XCTAssertEqual(mainWindows.count, 1)
+        XCTAssertEqual(mainWindows.first?.title, "UsageInk")
+        XCTAssertFalse(mainWindows.first is NSPanel)
+        XCTAssertNil(delegate.statusItemController)
+        XCTAssertEqual(
+            NSApp.windows.filter { $0.isVisible && $0 is NSPanel }.count,
+            0
+        )
+    }
+
+    func testCloseKeepsAppAliveAndDockReopenReusesSameWindow() throws {
+        let delegate = try AppLaunchSupport.bootstrapShell(includeLegacyStatusMenu: false)
+        let window = try XCTUnwrap(delegate.mainWindowController.hostedWindow)
+        window.performClose(nil)
+        XCTAssertFalse(window.isVisible)
+        XCTAssertFalse(delegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false))
+        XCTAssertTrue(window.isVisible)
+        XCTAssertTrue(delegate.mainWindowController.hostedWindow === window)
+        XCTAssertFalse(delegate.applicationShouldTerminateAfterLastWindowClosed(NSApp))
+    }
+
+    func testDisplayMenuBindingAfterCloseRestoresTheSameMainWindow() throws {
+        let delegate = try AppLaunchSupport.bootstrapShell(includeLegacyStatusMenu: false)
+        let window = try XCTUnwrap(delegate.mainWindowController.hostedWindow)
+        window.performClose(nil)
+        XCTAssertFalse(window.isVisible)
+
+        let display = try XCTUnwrap(NSApp.mainMenu?.item(withTitle: "Display")?.submenu)
+        let find = try XCTUnwrap(display.item(withTitle: "Find and Bind Display…"))
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(find.action), to: find.target, from: find))
+
+        XCTAssertTrue(window.isVisible)
+        XCTAssertTrue(delegate.mainWindowController.hostedWindow === window)
+        XCTAssertEqual(delegate.mainWindowController.selectedSection, .display)
+    }
+
+    func testReopenRequestsPresentationInsteadOfQuitting() throws {
+        let delegate = try AppLaunchSupport.bootstrapShell(includeLegacyStatusMenu: false)
+        XCTAssertFalse(delegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false))
+    }
+
+    func testMainMenuMatchesHighFidelitySkeletonAndDisplayMutualExclusion() throws {
+        let delegate = try AppLaunchSupport.bootstrapShell(includeLegacyStatusMenu: false)
+        let populated = expectation(description: "main menu populated")
+        func poll() {
+            if NSApp.mainMenu?.items.count == 7, delegate.latestSnapshot != nil {
+                populated.fulfill()
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.02, execute: poll)
+            }
         }
+        poll()
+        wait(for: [populated], timeout: 2)
+
+        XCTAssertEqual(NSApp.mainMenu?.items.map(\.title), [
+            "UsageInk", "File", "Edit", "View", "Display", "Window", "Help",
+        ])
+        let app = try XCTUnwrap(NSApp.mainMenu?.item(withTitle: "UsageInk")?.submenu)
+        let settings = try XCTUnwrap(app.item(withTitle: "Settings…"))
+        XCTAssertEqual(settings.action, NSSelectorFromString("showSettings"))
+        XCTAssertTrue(settings.target === delegate)
+        XCTAssertEqual(settings.keyEquivalent, ",")
+        XCTAssertEqual(settings.keyEquivalentModifierMask, [.command])
+        let hide = try XCTUnwrap(app.item(withTitle: "Hide UsageInk"))
+        XCTAssertEqual(hide.action, #selector(NSApplication.hide(_:)))
+        XCTAssertTrue(hide.target === NSApp)
+        XCTAssertEqual(hide.keyEquivalent, "h")
+        XCTAssertEqual(hide.keyEquivalentModifierMask, [.command])
+        let hideOthers = try XCTUnwrap(app.item(withTitle: "Hide Others"))
+        XCTAssertEqual(hideOthers.action, #selector(NSApplication.hideOtherApplications(_:)))
+        XCTAssertTrue(hideOthers.target === NSApp)
+        XCTAssertEqual(hideOthers.keyEquivalentModifierMask, [.command, .option])
+
+        let view = try XCTUnwrap(NSApp.mainMenu?.item(withTitle: "View")?.submenu)
+        let overview = try XCTUnwrap(view.item(withTitle: "Overview"))
+        XCTAssertEqual(overview.action, NSSelectorFromString("showOverview"))
+        XCTAssertTrue(overview.target === delegate)
+        XCTAssertEqual(overview.keyEquivalent, "1")
+        let viewDiagnostics = try XCTUnwrap(view.item(withTitle: "Display Diagnostics…"))
+        XCTAssertEqual(viewDiagnostics.action, NSSelectorFromString("showDisplayDiagnostics"))
+        XCTAssertTrue(viewDiagnostics.target === delegate)
+        XCTAssertEqual(viewDiagnostics.keyEquivalent, "d")
+
+        let window = try XCTUnwrap(NSApp.mainMenu?.item(withTitle: "Window")?.submenu)
+        XCTAssertTrue(NSApp.windowsMenu === window)
+        let usageInk = try XCTUnwrap(window.item(withTitle: "UsageInk"))
+        XCTAssertEqual(usageInk.action, NSSelectorFromString("showMainWindow"))
+        XCTAssertTrue(usageInk.target === delegate)
+        XCTAssertEqual(window.items.filter { $0.title == "UsageInk" }.count, 1)
+
+        let display = try XCTUnwrap(NSApp.mainMenu?.item(withTitle: "Display")?.submenu)
+        XCTAssertEqual(display.items.map(\.title), [
+            "Refresh Now",
+            "Find and Bind Display…",
+            "Unbind Display…",
+            "Display Style",
+            "Configure Wakeup Pin…",
+            "Rebuild Local Metrics…",
+            "Reset UsageInk Data…",
+        ])
+        XCTAssertFalse(display.items[0].isEnabled)
+        XCTAssertFalse(display.items[1].isHidden)
+        XCTAssertTrue(display.items[1].isEnabled)
+        XCTAssertEqual(display.items[1].keyEquivalent, "b")
+        XCTAssertEqual(display.items[1].action, NSSelectorFromString("findAndBindDisplay"))
+        XCTAssertTrue(display.items[2].isHidden)
+        XCTAssertEqual(display.items[2].keyEquivalent, "")
+        XCTAssertEqual(display.items[2].action, NSSelectorFromString("unbindDisplay"))
+        XCTAssertTrue(display.items[4].isHidden)
+        XCTAssertEqual(display.item(withTitle: "Display Style")?.submenu?.items.map(\.title), [
+            "Balanced", "Quota Focus", "Activity Focus",
+        ])
+        XCTAssertEqual(
+            display.item(withTitle: "Display Style")?.submenu?.items.map(\.state),
+            [.off, .on, .off]
+        )
+        for title in [
+            "Refresh Now", "Find and Bind Display…", "Unbind Display…",
+            "Configure Wakeup Pin…", "Rebuild Local Metrics…", "Reset UsageInk Data…",
+        ] {
+            let item = try XCTUnwrap(display.item(withTitle: title))
+            XCTAssertNotNil(item.action, title)
+            XCTAssertTrue(item.target === delegate, "\(title) target \(String(describing: item.target))")
+        }
+        for title in ["Balanced", "Quota Focus", "Activity Focus"] {
+            let item = try XCTUnwrap(display.item(withTitle: "Display Style")?.submenu?.item(withTitle: title))
+            XCTAssertNotNil(item.action, title)
+            XCTAssertTrue(item.target === delegate, "\(item.title) target \(String(describing: item.target))")
+        }
+
+        var bound = Self.unboundLaunchSnapshot
+        bound.binding = .bound
+        bound.hasReadyWakeupConfiguration = true
+        bound.displayStyle = .balanced
+        delegate.updateDisplayMenu(bound)
+        XCTAssertTrue(display.item(withTitle: "Refresh Now")!.isEnabled)
+        XCTAssertTrue(display.item(withTitle: "Find and Bind Display…")!.isHidden)
+        XCTAssertFalse(display.item(withTitle: "Unbind Display…")!.isHidden)
+        XCTAssertEqual(display.item(withTitle: "Find and Bind Display…")!.keyEquivalent, "")
+        XCTAssertEqual(display.item(withTitle: "Unbind Display…")!.keyEquivalent, "b")
+        XCTAssertFalse(display.item(withTitle: "Configure Wakeup Pin…")!.isHidden)
+        XCTAssertTrue(display.item(withTitle: "Configure Wakeup Pin…")!.isEnabled)
+        XCTAssertEqual(
+            display.item(withTitle: "Display Style")?.submenu?.items.map(\.state),
+            [.on, .off, .off]
+        )
     }
 
     func testStatusItemExposesSpecifiedUnboundMenuSkeleton() throws {
@@ -50,6 +190,17 @@ final class ShellLaunchTests: XCTestCase {
         )
         XCTAssertEqual(menu.item(withTitle: "Display Style")?.submenu?.items[1].state, .on)
         XCTAssertNil(menu.item(withTitle: "Configure Wakeup Pin…"))
+        for item in menu.items.dropFirst() where !item.isSeparatorItem {
+            if let submenu = item.submenu {
+                for child in submenu.items where !child.isSeparatorItem {
+                    XCTAssertNotNil(child.action, child.title)
+                    XCTAssertNotNil(child.target, child.title)
+                }
+            } else {
+                XCTAssertNotNil(item.action, item.title)
+                XCTAssertNotNil(item.target, item.title)
+            }
+        }
     }
 
     func testStandaloneLaunchCreatesActivityStoreWithoutTestHost() throws {
@@ -204,6 +355,15 @@ final class ShellLaunchTests: XCTestCase {
 
     private func productionModificationDate(_ url: URL) -> Date? {
         (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    }
+
+    private static var unboundLaunchSnapshot: RuntimeSnapshot {
+        RuntimeSnapshot(
+            statusSummary: "— · Local activity unknown",
+            binding: .unbound,
+            displayStyle: .quotaFocus,
+            hasReadyWakeupConfiguration: false
+        )
     }
 
     private func waitForMenu(_ menu: NSMenu) {

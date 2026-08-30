@@ -382,7 +382,6 @@ final class AutomatedRefreshRuntimeTests: XCTestCase {
         waitUntil {
             harness.clock.scheduledDelay(id: "recovery") != nil
                 || harness.box.snapshot?.bleLink == .ready
-                || self.refreshWrites(harness.radio).count >= 1
         }
         if let delay = harness.clock.scheduledDelay(id: "recovery") {
             harness.clock.advance(delay)

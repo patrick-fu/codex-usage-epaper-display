@@ -115,8 +115,10 @@ enum DisplayFieldFactory {
         calendar: Calendar,
         language: ResolvedInterfaceLanguage
     ) -> DisplayField {
-        let percent = DisplayCopy.formatPercent(window.usedPercent)
-        let text = percent.map { "\($0)%" }
+        let quota = DisplayCopy.remainingQuotaPercent(fromUsedPercent: window.usedPercent)
+        let text = quota.map {
+            DisplayCopy.remainingQuotaText($0.remaining, language: language)
+        }
         let badge = DisplayCopy.degradedMessage(
             availability: input.account.availability,
             failure: input.account.failure,
@@ -126,8 +128,8 @@ enum DisplayFieldFactory {
         let hasHistory = text != nil
         let displayed = text ?? DisplayCopy.emDash
         let usesRed: Bool
-        if let percent {
-            usesRed = quotaUsesRed(percent, preferences: input.preferences)
+        if let quota {
+            usesRed = quotaUsesRed(quota.used, preferences: input.preferences)
         } else {
             usesRed = false
         }
@@ -147,7 +149,7 @@ enum DisplayFieldFactory {
             badge: hasHistory ? (input.account.availability == .stale ? badge : nil) : badge,
             availability: input.account.availability.rawValue,
             usesRed: usesRed,
-            progressPercent: percent,
+            progressPercent: quota?.remaining,
             slot: window.slot.rawValue,
             windowDurationMins: String(window.windowDurationMins),
             resetsAt: window.resetsAt.flatMap { seconds in

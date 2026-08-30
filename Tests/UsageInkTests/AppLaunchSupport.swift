@@ -5,7 +5,7 @@ import XCTest
 @MainActor
 enum AppLaunchSupport {
     @discardableResult
-    static func bootstrapShell() throws -> AppDelegate {
+    static func bootstrapShell(includeLegacyStatusMenu: Bool = true) throws -> AppDelegate {
         if PersistenceLocation.overrideRoot == nil {
             let url = FileManager.default.temporaryDirectory
                 .appendingPathComponent("usageink-shell-\(UUID().uuidString)", isDirectory: true)
@@ -13,21 +13,33 @@ enum AppLaunchSupport {
             PersistenceLocation.overrideRoot = url
         }
         if let existing = AppDelegate.shared {
-            if existing.statusItemController == nil {
+            if existing.mainWindowController == nil {
                 existing.applicationDidFinishLaunching(
                     Notification(name: NSApplication.didFinishLaunchingNotification)
                 )
             }
-            _ = try XCTUnwrap(existing.statusItemController)
+            if includeLegacyStatusMenu, existing.statusItemController == nil {
+                existing.installLegacyTestShell()
+                existing.connectLegacyTestShellToRuntime()
+            } else if !includeLegacyStatusMenu {
+                existing.deactivateLegacyTestShell()
+            }
+            _ = try XCTUnwrap(existing.mainWindowController)
             return existing
         }
 
         let delegate = AppDelegate.installDelegate(on: NSApp)
-        _ = NSApp.setActivationPolicy(.accessory)
+        _ = NSApp.setActivationPolicy(.regular)
         delegate.applicationDidFinishLaunching(
             Notification(name: NSApplication.didFinishLaunchingNotification)
         )
-        _ = try XCTUnwrap(delegate.statusItemController)
+        if includeLegacyStatusMenu {
+            delegate.installLegacyTestShell()
+            delegate.connectLegacyTestShellToRuntime()
+        } else {
+            delegate.deactivateLegacyTestShell()
+        }
+        _ = try XCTUnwrap(delegate.mainWindowController)
         return delegate
     }
 }

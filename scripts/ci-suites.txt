@@ -38,6 +38,7 @@ state-machine	DisplayCompositionCoordinatorTests
 state-machine	DisplayCompositionRuntimeTests
 state-machine	ManualRefreshRuntimeTests
 state-machine	MenuSkeletonTests
+state-machine	MainWindowControllerTests
 state-machine	RuntimeOwnerTests
 state-machine	SettingsPanelTests
 state-machine	ShellLaunchTests

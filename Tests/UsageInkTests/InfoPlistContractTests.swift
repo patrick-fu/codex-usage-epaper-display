@@ -6,9 +6,9 @@ final class InfoPlistContractTests: XCTestCase {
         Bundle.main.infoDictionary ?? [:]
     }
 
-    func testAccessoryAppIdentity() {
+    func testRegularDockAppIdentity() {
         XCTAssertEqual(Bundle.main.bundleIdentifier, "com.patrickfu.UsageInk")
-        XCTAssertEqual(info["LSUIElement"] as? Bool, true)
+        XCTAssertEqual(info["LSUIElement"] as? Bool, false)
         XCTAssertEqual(info["NSPrincipalClass"] as? String, "NSApplication")
         XCTAssertNil(info["NSMainStoryboardFile"])
         XCTAssertNil(info["NSMainNibFile"])

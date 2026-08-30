@@ -102,9 +102,9 @@ final class ActivityFocusModelTests: XCTestCase {
         let stale = ActivityFocusModelBuilder.build(
             DisplayFrameFixtures.input(preferences: preferences, account: staleAccount, local: .unknown)
         )
-        XCTAssertEqual(stale.quotas[0].displayedValue, "42%")
+        XCTAssertEqual(stale.quotas[0].displayedValue, "58% left")
         XCTAssertEqual(stale.quotas[0].badge, "Account data stale")
-        XCTAssertEqual(stale.quotas[1].displayedValue, "81%")
+        XCTAssertEqual(stale.quotas[1].displayedValue, "19% left")
     }
 
     func testIncompleteCacheCoverageDoesNotRenderZero() {

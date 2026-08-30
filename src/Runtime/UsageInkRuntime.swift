@@ -31,6 +31,8 @@ struct RuntimeSnapshot: Sendable, Equatable {
     var lastBLEClassification: BLEClassification? = nil
     var account: AccountObservation = .unknown
     var localActivity: LocalActivityObservation = .unknown
+    var previewInput: DisplayFrameInput? = nil
+    var isRefreshActive: Bool = false
 }
 
 enum LaunchRuntimeIsolation {
@@ -56,6 +58,7 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
     private let activityStore: ActivityStore
     private let codexHome: URL
     private let now: @Sendable () -> Date
+    private let previewNow: @Sendable () -> Date
     private let clock: DisplayClock
     private let timeZone: TimeZone
     private let link: DisplayLinkControlling
@@ -109,6 +112,7 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         activityStore: ActivityStore? = nil,
         codexHome: URL? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
+        previewNow: @escaping @Sendable () -> Date = { Date() },
         clock: DisplayClock? = nil,
         timeZone: TimeZone = .current,
         makeLink: ((DispatchQueue) -> DisplayLinkControlling)? = nil,
@@ -122,6 +126,7 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         self.activityStore = activityStore ?? ActivityStore(root: store.root)
         self.codexHome = codexHome ?? ActivityLocation.resolvedCodexHome()
         self.now = now
+        self.previewNow = previewNow
         self.timeZone = timeZone
         self.snapshotHandler = snapshotHandler
         self.clock = clock ?? DispatchDisplayClock(queue: queue)
@@ -652,7 +657,18 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
             bindCandidates: bindCandidates,
             lastBLEClassification: lastBLEClassification,
             account: accountObservation,
-            localActivity: localActivity
+            localActivity: localActivity,
+            previewInput: fallbackCompositionInput(
+                preferences: productState.preferences,
+                composedAt: previewNow()
+            ),
+            isRefreshActive: transferActive
+                || pollRunning
+                || manualRefreshPending
+                || automaticRefreshPending
+                || inFlightManualRequest
+                || queuedManualAfterTransfer
+                || queuedAutomaticAfterTransfer
         )
     }
 
@@ -696,14 +712,17 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         return frame
     }
 
-    private func fallbackCompositionInput(preferences: DisplayPreferences) -> DisplayFrameInput {
+    private func fallbackCompositionInput(
+        preferences: DisplayPreferences,
+        composedAt: Date? = nil
+    ) -> DisplayFrameInput {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         return DisplayFrameInput(
             preferences: preferences,
             account: accountObservation,
             localActivity: localActivity,
-            composedAt: now(),
+            composedAt: composedAt ?? now(),
             calendar: calendar,
             timeZone: timeZone,
             preferredLanguages: Locale.preferredLanguages

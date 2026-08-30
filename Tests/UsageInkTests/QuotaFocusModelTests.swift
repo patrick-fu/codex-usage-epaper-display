@@ -115,8 +115,47 @@ final class QuotaFocusModelTests: XCTestCase {
         var staleAccount = DisplayFrameFixtures.typicalAccount()
         staleAccount.availability = .stale
         let stale = QuotaFocusModelBuilder.build(DisplayFrameFixtures.input(account: staleAccount, local: .unknown))
-        XCTAssertEqual(stale.hero?.displayedValue, "81%")
+        XCTAssertEqual(stale.hero?.displayedValue, "19% left")
         XCTAssertEqual(stale.hero?.badge, "Account data stale")
+    }
+
+    func testQuotaFieldShowsRemainingAllowanceWhileRedThresholdUsesUsedPercent() {
+        var preferences = DisplayPreferences.default
+        preferences.redAccent = .threshold
+        preferences.redThreshold = 40
+        let input = DisplayFrameFixtures.input(preferences: preferences)
+        let field = DisplayFieldFactory.quotaField(
+            UsageWindowObservation(slot: .primary, usedPercent: 42, windowDurationMins: 300, resetsAt: nil),
+            input: input,
+            calendar: input.calendar,
+            language: .english
+        )
+
+        XCTAssertEqual(field.displayedValue, "58% left")
+        XCTAssertEqual(field.semanticValue, "58% left")
+        XCTAssertEqual(field.progressPercent, 58)
+        XCTAssertTrue(field.usesRed, "red threshold must keep using the 42% used value")
+    }
+
+    func testOutOfRangeUsedPercentDegradesToEmDashInsteadOfClamping() {
+        let input = DisplayFrameFixtures.input()
+        for usedPercent in [-1.0, 101.0] {
+            let field = DisplayFieldFactory.quotaField(
+                UsageWindowObservation(
+                    slot: .primary,
+                    usedPercent: usedPercent,
+                    windowDurationMins: 300,
+                    resetsAt: nil
+                ),
+                input: input,
+                calendar: input.calendar,
+                language: .english
+            )
+            XCTAssertEqual(field.displayedValue, DisplayCopy.emDash)
+            XCTAssertNil(field.semanticValue)
+            XCTAssertNil(field.progressPercent)
+            XCTAssertFalse(field.usesRed)
+        }
     }
 
     func testDisabledTitleUsesStructuralFallbackAndAllDisabledHasNoMetric() {
