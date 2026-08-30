@@ -199,6 +199,10 @@ final class ReleaseCandidateTests: XCTestCase {
         XCTAssertTrue(text.contains("does not claim Release Ready"))
         XCTAssertTrue(text.contains("dirty="))
         XCTAssertTrue(text.contains("scripts/package-release.sh --version 0.1.0-rc.1"))
+        XCTAssertTrue(text.contains("unofficial synthetic; not GitHub Release evidence"))
+        XCTAssertTrue(text.contains("Developer ID signing: fail / BLOCKED"))
+        XCTAssertFalse(text.contains("Developer ID signing: pass"))
+        XCTAssertFalse(text.contains("Developer ID signing: no"))
         XCTAssertTrue(text.contains("fixture version") || text.contains("Fixture version"))
         XCTAssertTrue(text.contains("verify-published"))
         XCTAssertTrue(text.contains("Privacy scan"))
@@ -210,6 +214,8 @@ final class ReleaseCandidateTests: XCTestCase {
         XCTAssertFalse(text.contains("raw BLE payload"))
         let template = try read("docs/release-evidence/TEMPLATE.md")
         XCTAssertTrue(template.contains("does not claim Release Ready"))
+        XCTAssertTrue(template.contains("scripts/package-signed-release.sh"))
+        XCTAssertTrue(template.contains("MUST NOT be attached as GitHub Release evidence"))
         XCTAssertTrue(template.lowercased().contains("operator role"))
         XCTAssertTrue(template.contains("Forbidden"))
     }
@@ -346,6 +352,8 @@ final class ReleaseCandidateTests: XCTestCase {
         XCTAssertTrue(evidence.contains("Developer ID signing: required pass"))
         XCTAssertTrue(evidence.contains("Apple notarization: required pass"))
         XCTAssertTrue(evidence.contains("Stapling: required pass"))
+        XCTAssertTrue(evidence.contains("scripts/package-signed-release.sh"))
+        XCTAssertTrue(evidence.contains("MUST NOT be attached as GitHub Release evidence"))
         XCTAssertTrue(evidence.contains("certificate subject, Team ID, keychain path, notarization credential"))
         XCTAssertFalse(evidence.contains("No Developer ID signing"))
         XCTAssertFalse(evidence.contains("No notarization"))
@@ -863,6 +871,11 @@ final class ReleaseCandidateTests: XCTestCase {
             atomically: true,
             encoding: .utf8
         )
+        try "signed UsageInk.app identity=Developer ID Application team=ABCD123456\n".write(
+            to: base.appendingPathComponent("sign-out.md"),
+            atomically: true,
+            encoding: .utf8
+        )
         try "--keychain /Library/Keychains/login.keychain-db\n".write(
             to: base.appendingPathComponent("keychain.md"),
             atomically: true,
@@ -882,6 +895,7 @@ final class ReleaseCandidateTests: XCTestCase {
         XCTAssertTrue(leaked.output.contains("blocked: notary-credential"), leaked.output)
         XCTAssertTrue(leaked.output.contains("cert.md"), leaked.output)
         XCTAssertTrue(leaked.output.contains("team.md"), leaked.output)
+        XCTAssertTrue(leaked.output.contains("sign-out.md"), leaked.output)
         XCTAssertTrue(leaked.output.contains("keychain.md"), leaked.output)
         XCTAssertTrue(leaked.output.contains("notary.md"), leaked.output)
         XCTAssertTrue(leaked.output.contains("Release Ready: no"), leaked.output)
@@ -1095,6 +1109,11 @@ final class ReleaseCandidateTests: XCTestCase {
         XCTAssertTrue(text.contains("Compatibility rows: BLOCKED"), text)
         XCTAssertTrue(text.contains("Immutable release metadata: unverified / BLOCKED"), text)
         XCTAssertTrue(text.contains("Automated suites/scripts: PREPARED"), text)
+        XCTAssertTrue(text.contains("unofficial synthetic; not GitHub Release evidence"), text)
+        XCTAssertTrue(text.contains("Developer ID signing: fail / BLOCKED"), text)
+        XCTAssertTrue(text.contains("scripts/package-release.sh --version 0.1.0-rc.1"), text)
+        XCTAssertFalse(text.contains("Developer ID signing: pass"), text)
+        XCTAssertFalse(text.contains("package-signed-release.sh"), text)
         XCTAssertTrue(text.contains("Release Ready: no"), text)
         XCTAssertFalse(text.contains("/Users/"), text)
         let scan = try run(
@@ -1102,6 +1121,125 @@ final class ReleaseCandidateTests: XCTestCase {
             [manifestPath.path]
         )
         XCTAssertEqual(scan.status, 0, scan.output)
+    }
+
+    func testOfficialEvidenceManifestRecordsVerifiedSigningPass() throws {
+        let dist = uniqueTemp()
+        let app = try makeAppBundle(architectures: ["arm64", "x86_64"])
+        let packed = try run(
+            root.appendingPathComponent("scripts/package-release.sh").path,
+            ["--version", "0.1.0-rc.1", "--output", dist.path, "--fake-app", app.path]
+        )
+        XCTAssertEqual(packed.status, 0, packed.output)
+        let verify = dist.appendingPathComponent("signed-verify.txt")
+        try "signed-ok files=2 notarized=accepted source=Notarized Developer ID\n".write(
+            to: verify,
+            atomically: true,
+            encoding: .utf8
+        )
+        let manifestPath = dist.appendingPathComponent("release-evidence-0.1.0-rc.1.md")
+        let rendered = try run(
+            root.appendingPathComponent("scripts/render-evidence-manifest.sh").path,
+            [manifestPath.path],
+            extraEnv: [
+                "USAGEINK_VERSION": "0.1.0-rc.1",
+                "USAGEINK_DIST": dist.path,
+                "USAGEINK_SIGNED_VERIFY": verify.path,
+            ]
+        )
+        XCTAssertEqual(rendered.status, 0, rendered.output)
+        let text = try String(contentsOf: manifestPath, encoding: .utf8)
+        XCTAssertTrue(text.contains("official signed/notarized/stapled candidate"), text)
+        XCTAssertTrue(text.contains("scripts/package-signed-release.sh --version 0.1.0-rc.1"), text)
+        XCTAssertTrue(text.contains("Developer ID signing: pass"), text)
+        XCTAssertTrue(text.contains("Apple notarization: pass"), text)
+        XCTAssertTrue(text.contains("Stapling: pass"), text)
+        XCTAssertTrue(text.contains("codesign --verify --deep --strict: pass"), text)
+        XCTAssertTrue(text.contains("spctl --assess --type execute: accepted/notarized"), text)
+        XCTAssertTrue(text.contains("stapler validate: pass"), text)
+        XCTAssertTrue(text.contains("Physical tuple gate: BLOCKED"), text)
+        XCTAssertTrue(text.contains("Release Ready: no"), text)
+        XCTAssertFalse(text.contains("unofficial synthetic"), text)
+        XCTAssertFalse(text.contains("Developer ID signing: fail"), text)
+        XCTAssertFalse(text.contains("Developer ID signing: no"), text)
+        XCTAssertFalse(text.contains("package-release.sh"), text)
+        XCTAssertFalse(text.contains("ABCD123456"), text)
+        XCTAssertFalse(text.contains("TeamIdentifier"), text)
+        XCTAssertFalse(text.contains("/Users/"), text)
+        XCTAssertFalse(text.contains(verify.path), text)
+        XCTAssertFalse(rendered.output.contains(verify.path), rendered.output)
+        let scan = try run(
+            root.appendingPathComponent("scripts/privacy-scan-evidence.sh").path,
+            [manifestPath.path]
+        )
+        XCTAssertEqual(scan.status, 0, scan.output)
+    }
+
+    func testUnsignedEvidenceManifestCannotForgeOfficialSigningPass() throws {
+        let dist = uniqueTemp()
+        let render = root.appendingPathComponent("scripts/render-evidence-manifest.sh").path
+        let manifestPath = dist.appendingPathComponent("release-evidence-0.1.0-rc.1.md")
+
+        let missing = try run(
+            render,
+            [manifestPath.path],
+            extraEnv: [
+                "USAGEINK_VERSION": "0.1.0-rc.1",
+                "USAGEINK_DIST": dist.path,
+                "USAGEINK_SIGNED_VERIFY": dist.appendingPathComponent("missing-verify.txt").path,
+            ]
+        )
+        XCTAssertNotEqual(missing.status, 0, missing.output)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manifestPath.path))
+
+        let skipped = dist.appendingPathComponent("skipped.txt")
+        try "signed-ok files=2 notarization=skipped\n".write(to: skipped, atomically: true, encoding: .utf8)
+        let skippedResult = try run(
+            render,
+            [manifestPath.path],
+            extraEnv: [
+                "USAGEINK_VERSION": "0.1.0-rc.1",
+                "USAGEINK_DIST": dist.path,
+                "USAGEINK_SIGNED_VERIFY": skipped.path,
+            ]
+        )
+        XCTAssertNotEqual(skippedResult.status, 0, skippedResult.output)
+        XCTAssertTrue(skippedResult.output.contains("signed verify file is not a bounded notarized signed-ok result"), skippedResult.output)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manifestPath.path))
+        XCTAssertFalse(skippedResult.output.contains("ABCD123456"), skippedResult.output)
+
+        let leaked = dist.appendingPathComponent("leaked.txt")
+        try """
+        signed-ok files=2 notarized=accepted source=Notarized Developer ID
+        team=ABCD123456
+        """.write(to: leaked, atomically: true, encoding: .utf8)
+        let leakedResult = try run(
+            render,
+            [manifestPath.path],
+            extraEnv: [
+                "USAGEINK_VERSION": "0.1.0-rc.1",
+                "USAGEINK_DIST": dist.path,
+                "USAGEINK_SIGNED_VERIFY": leaked.path,
+            ]
+        )
+        XCTAssertNotEqual(leakedResult.status, 0, leakedResult.output)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manifestPath.path))
+        XCTAssertFalse(leakedResult.output.contains("ABCD123456"), leakedResult.output)
+        XCTAssertFalse(leakedResult.output.contains("team="), leakedResult.output)
+
+        let forged = dist.appendingPathComponent("forged.txt")
+        try "Developer ID signing: pass\n".write(to: forged, atomically: true, encoding: .utf8)
+        let forgedResult = try run(
+            render,
+            [manifestPath.path],
+            extraEnv: [
+                "USAGEINK_VERSION": "0.1.0-rc.1",
+                "USAGEINK_DIST": dist.path,
+                "USAGEINK_SIGNED_VERIFY": forged.path,
+            ]
+        )
+        XCTAssertNotEqual(forgedResult.status, 0, forgedResult.output)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manifestPath.path))
     }
 
 

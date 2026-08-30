@@ -1,10 +1,13 @@
 # UsageInk evidence template
 
 Fill this from `scripts/render-evidence-manifest.sh` for the exact RC tag/commit.
+Official GitHub Release evidence MUST use a verified signed/notarized/stapled candidate and `scripts/package-signed-release.sh`.
+Unsigned `scripts/package-release.sh` renderings are unofficial synthetic evidence and MUST NOT be attached as GitHub Release evidence.
 Do not commit a filled manifest in the tagged commit.
 This template does not claim Release Ready.
 
 Bounded fields only. Mark human/hardware/GitHub gates `PREPARED` or `BLOCKED` until a fresh RC run records `pass` or `fail`.
+Developer ID signing, Apple notarization, and stapling MAY be recorded `pass` only from a verified `signed-ok files=<n> notarized=accepted source=Notarized Developer ID` input. Do not copy older results or forge those statuses.
 
 ## Source/build
 
@@ -12,7 +15,8 @@ Bounded fields only. Mark human/hardware/GitHub gates `PREPARED` or `BLOCKED` un
 - Final annotated tag
 - Identical commit SHA
 - dirty=false
-- Path-independent build recipe (`scripts/package-release.sh --version <tag>`)
+- Path-independent official build recipe (`scripts/package-signed-release.sh --version <tag>`)
+- Unsigned local/CI `scripts/package-release.sh` is not official GitHub Release evidence
 - Deployment target
 - Toolchain, Xcode, Swift, and build-macOS versions
 
@@ -25,7 +29,7 @@ Bounded fields only. Mark human/hardware/GitHub gates `PREPARED` or `BLOCKED` un
 - codesign --verify --deep --strict status
 - spctl --assess --type execute status
 - stapler validate status
-- Developer ID signing: required pass
+- Developer ID signing: required pass from verified signed-ok notarized input
 - Apple notarization: required pass
 - Stapling: required pass
 - Record status only; no certificate subject, Team ID, keychain path, Apple ID, or notarization credential
@@ -69,6 +73,7 @@ Bounded fields only. Mark human/hardware/GitHub gates `PREPARED` or `BLOCKED` un
 ## Gate status
 
 - Automated suites/scripts: PREPARED
+- Developer ID signing, Apple notarization, and stapling: BLOCKED until verified signed-ok notarized input
 - Physical tuple and recovery script: BLOCKED
 - Real Mac compatibility rows: BLOCKED
 - Real signed-in Codex smoke: BLOCKED

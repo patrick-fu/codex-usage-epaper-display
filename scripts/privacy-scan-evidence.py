@@ -71,6 +71,7 @@ CERT_SUBJECT_RES = [
 TEAM_ID_RES = [
     re.compile(r"\bTeamIdentifier\s*[=:]\s*[A-Z0-9]{10}\b"),
     re.compile(r"\bTeam(?:\s+ID|ID)\s*[=:]\s*[A-Z0-9]{10}\b"),
+    re.compile(r"(?i)(?<![A-Za-z])team\s*[=:]\s*[A-Z0-9]{10}\b"),
     re.compile(r"Developer ID Application:[^\n]*\([A-Z0-9]{10}\)"),
     re.compile(r"--team(?:-id)?\s+[A-Z0-9]{10}\b", re.I),
 ]
