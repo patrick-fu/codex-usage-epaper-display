@@ -1,4 +1,7 @@
 name: Release
+# Unsigned Universal draft assets only. Do not run Developer ID signing or
+# Apple notarization in this workflow.
+
 
 on:
   push:

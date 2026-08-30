@@ -1,4 +1,8 @@
 name: UsageInk
+# Default signing is ad-hoc. Local Developer ID packaging must pass identity,
+# team, and notary profile/API key explicitly via scripts/package-signed-release.sh.
+# Do not commit certificates, private keys, or provisioning profiles.
+
 options:
   bundleIdPrefix: com.patrickfu
   deploymentTarget:

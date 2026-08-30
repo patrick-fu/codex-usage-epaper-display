@@ -48,3 +48,4 @@ privacy	PersistenceStoreTests
 privacy	RuntimePersistenceTests
 privacy	StoreRecoveryPrivacyTests
 package	ReleaseCandidateTests
+package	SignedDistributionTests

@@ -1,5 +1,7 @@
 name: CI
 # Synthetic fixtures only. This workflow does not claim Release Ready.
+# Do not invoke Developer ID signing, Apple notarization, or private keys.
+
 
 on:
   push:

@@ -1,4 +1,5 @@
 # Shared xcodebuild flags. Source from repo scripts; do not invoke xcodebuild here.
+# Ad-hoc CI signing only. Local Developer ID/notarization is scripts/package-signed-release.sh.
 # Callers must wrap the whole build/test/package command with:
 #   /usr/bin/lockf -k /tmp/usageink-build-test.lock <command>
 USAGEINK_XCODE_JOBS="${USAGEINK_XCODE_JOBS:-3}"
