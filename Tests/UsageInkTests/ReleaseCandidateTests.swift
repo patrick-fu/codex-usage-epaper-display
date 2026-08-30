@@ -537,24 +537,32 @@ final class ReleaseCandidateTests: XCTestCase {
     }
 
     func testAttachDraftReleaseCreatesDraftAndRefusesPublishedOrImmutable() throws {
-        let dist = try makeReleaseDist(tag: "0.1.0-rc.1")
+        let (dist, apple) = try makeReleaseDist(tag: "0.1.0-rc.1")
         let fake = try installFakeGh()
+        var appleEnv = apple.env()
+        appleEnv["USAGEINK_DEVELOPMENT_TEAM"] = "ABCD123456"
 
-        var result = try runAttach(tag: "0.1.0-rc.1", dist: dist, fake: fake, mode: "missing")
+        var result = try runAttach(
+            tag: "0.1.0-rc.1", dist: dist, fake: fake, mode: "missing", extraEnv: appleEnv
+        )
         XCTAssertEqual(result.status, 0, result.output)
         XCTAssertTrue(fake.logText().contains("release create"), fake.logText())
         XCTAssertTrue(fake.logText().contains("--draft"), fake.logText())
         XCTAssertFalse(fake.logText().contains("--clobber"), fake.logText())
 
         fake.resetLog()
-        result = try runAttach(tag: "0.1.0-rc.1", dist: dist, fake: fake, mode: "draft")
+        result = try runAttach(
+            tag: "0.1.0-rc.1", dist: dist, fake: fake, mode: "draft", extraEnv: appleEnv
+        )
         XCTAssertEqual(result.status, 0, result.output)
         XCTAssertTrue(fake.logText().contains("release upload"), fake.logText())
         XCTAssertTrue(fake.logText().contains("--clobber"), fake.logText())
         XCTAssertFalse(fake.logText().contains("release create"), fake.logText())
 
         fake.resetLog()
-        result = try runAttach(tag: "0.1.0-rc.1", dist: dist, fake: fake, mode: "published")
+        result = try runAttach(
+            tag: "0.1.0-rc.1", dist: dist, fake: fake, mode: "published", extraEnv: appleEnv
+        )
         XCTAssertNotEqual(result.status, 0, result.output)
         XCTAssertTrue(result.output.contains("published"), result.output)
         XCTAssertFalse(fake.logText().contains("release upload"), fake.logText())
@@ -562,7 +570,9 @@ final class ReleaseCandidateTests: XCTestCase {
         XCTAssertFalse(fake.logText().contains("--clobber"), fake.logText())
 
         fake.resetLog()
-        result = try runAttach(tag: "0.1.0-rc.1", dist: dist, fake: fake, mode: "immutable")
+        result = try runAttach(
+            tag: "0.1.0-rc.1", dist: dist, fake: fake, mode: "immutable", extraEnv: appleEnv
+        )
         XCTAssertNotEqual(result.status, 0, result.output)
         XCTAssertTrue(result.output.contains("immutable"), result.output)
         XCTAssertFalse(fake.logText().contains("release upload"), fake.logText())
@@ -574,7 +584,7 @@ final class ReleaseCandidateTests: XCTestCase {
             dist: dist,
             fake: fake,
             mode: "missing",
-            extraEnv: ["FAKE_GH_CREATE_FAIL": "1"]
+            extraEnv: appleEnv.merging(["FAKE_GH_CREATE_FAIL": "1"], uniquingKeysWith: { _, new in new })
         )
         XCTAssertNotEqual(result.status, 0, result.output)
         XCTAssertTrue(fake.logText().contains("release create"), fake.logText())
@@ -1397,20 +1407,82 @@ final class ReleaseCandidateTests: XCTestCase {
         return result
     }
 
-    private func makeReleaseDist(tag: String) throws -> URL {
+    private struct FakeApple {
+        var binDirectory: URL
+        var logFile: URL
+
+        func env() -> [String: String] {
+            [
+                "FAKE_APPLE_LOG": logFile.path,
+                "USAGEINK_CODESIGN": binDirectory.appendingPathComponent("codesign").path,
+                "USAGEINK_NOTARYTOOL": binDirectory.appendingPathComponent("notarytool").path,
+                "USAGEINK_STAPLER": binDirectory.appendingPathComponent("stapler").path,
+                "USAGEINK_SPCTL": binDirectory.appendingPathComponent("spctl").path,
+                "FAKE_CODESIGN_TEAM": "ABCD123456",
+                "CI": "true",
+            ]
+        }
+    }
+
+    private func installFakeAppleTools() throws -> FakeApple {
+        let dir = uniqueTemp()
+        let log = dir.appendingPathComponent("apple.log")
+        try Data().write(to: log)
+        let mapping = [
+            "codesign": "fake-codesign.sh",
+            "notarytool": "fake-notarytool.sh",
+            "stapler": "fake-stapler.sh",
+            "spctl": "fake-spctl.sh",
+        ]
+        for (name, fixture) in mapping {
+            let destination = dir.appendingPathComponent(name)
+            try FileManager.default.copyItem(
+                at: root.appendingPathComponent("Tests/UsageInkTests/fixtures/\(fixture)"),
+                to: destination
+            )
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: destination.path)
+        }
+        return FakeApple(binDirectory: dir, logFile: log)
+    }
+
+    private func makeReleaseDist(tag: String) throws -> (URL, FakeApple) {
         let dist = uniqueTemp()
-        try Data("zip".utf8).write(to: dist.appendingPathComponent("UsageInk-\(tag).app.zip"))
-        try "deadbeef  UsageInk-\(tag).app.zip\n".write(
-            to: dist.appendingPathComponent("SHA256SUMS"),
+        let app = try makeAppBundle(architectures: ["arm64", "x86_64"])
+        let plist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>CFBundleIdentifier</key>
+            <string>com.patrickfu.UsageInk</string>
+        </dict>
+        </plist>
+        """
+        try plist.write(
+            to: app.appendingPathComponent("Contents/Info.plist"),
             atomically: true,
             encoding: .utf8
         )
+        let apple = try installFakeAppleTools()
+        let packed = try run(
+            root.appendingPathComponent("scripts/package-signed-release.sh").path,
+            [
+                "--version", tag,
+                "--output", dist.path,
+                "--fake-app", app.path,
+                "--identity", "Developer ID Application: UsageInk Test (ABCD123456)",
+                "--team", "ABCD123456",
+                "--notary-profile", "usageink-test",
+            ],
+            extraEnv: apple.env()
+        )
+        XCTAssertEqual(packed.status, 0, packed.output)
         try "draft evidence\n".write(
             to: dist.appendingPathComponent("release-evidence-\(tag).md"),
             atomically: true,
             encoding: .utf8
         )
-        return dist
+        return (dist, apple)
     }
 
     private func installFakeGh() throws -> FakeGh {
