@@ -1,8 +1,8 @@
 #!/bin/sh
-# Local official attach gate. Accepts only an existing, checksum-matched,
-# Developer ID signed, Apple notarized, stapled app ZIP, then attaches it to
-# a draft GitHub Release. Does not build, sign, notarize, or run from
-# GitHub Actions.
+# Local official attach coordinator. Parses tag/dist/team and invokes
+# scripts/attach-draft-release.sh, which always verifies checksum-matched
+# Developer ID signed, Apple notarized, stapled assets before upload.
+# Does not build, sign, notarize, or run from GitHub Actions.
 set -eu
 root="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
 
@@ -38,7 +38,4 @@ fi
 
 tag=$("$root/scripts/release-tag-name.sh" "$tag")
 USAGEINK_TAG="$tag" USAGEINK_DIST="$dist" USAGEINK_DEVELOPMENT_TEAM="$team" \
-  "$root/scripts/verify-signed-release-assets.sh" --tag "$tag" --dist "$dist" --team "$team"
-
-USAGEINK_TAG="$tag" USAGEINK_DIST="$dist" \
-  "$root/scripts/attach-draft-release.sh"
+  "$root/scripts/attach-draft-release.sh" --tag "$tag" --dist "$dist" --team "$team"

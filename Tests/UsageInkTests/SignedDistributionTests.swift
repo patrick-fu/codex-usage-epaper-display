@@ -10,12 +10,14 @@ final class SignedDistributionTests: XCTestCase {
         let verify = try read("scripts/verify-signed-app.sh")
         let verifyAssets = try read("scripts/verify-signed-release-assets.sh")
         let attachSigned = try read("scripts/attach-signed-draft-release.sh")
+        let attach = try read("scripts/attach-draft-release.sh")
         for (name, text) in [
             ("package", signed),
             ("sign", sign),
             ("verify", verify),
             ("verify-assets", verifyAssets),
             ("attach-signed", attachSigned),
+            ("attach", attach),
         ] {
             XCTAssertFalse(text.contains("codesign --deep"), name)
             XCTAssertFalse(text.contains(" --deep "), name)
@@ -41,7 +43,14 @@ final class SignedDistributionTests: XCTestCase {
         XCTAssertTrue(verify.contains("--verify --strict"))
         XCTAssertTrue(verifyAssets.contains("verify-signed-app.sh"))
         XCTAssertTrue(verifyAssets.contains("SHA256SUMS mismatch") || verifyAssets.contains("shasum -a 256 -c"))
-        XCTAssertTrue(attachSigned.contains("verify-signed-release-assets.sh"))
+        XCTAssertTrue(verifyAssets.contains("refusing symlinked UsageInk.app"))
+        XCTAssertTrue(verifyAssets.contains("com.patrickfu.UsageInk"))
+        XCTAssertTrue(verifyAssets.contains("zip path escape"))
+        XCTAssertTrue(attach.contains("verify-signed-release-assets.sh"))
+        XCTAssertTrue(attach.contains("GITHUB_ACTIONS"))
+        XCTAssertFalse(attach.contains("USAGEINK_SKIP"))
+        XCTAssertFalse(attach.contains("USAGEINK_ALLOW_UNSIGNED"))
+        XCTAssertFalse(attach.contains("USAGEINK_VERIFIED"))
         XCTAssertTrue(attachSigned.contains("attach-draft-release.sh"))
         XCTAssertTrue(attachSigned.contains("GITHUB_ACTIONS"))
         XCTAssertFalse(attachSigned.contains("package-release.sh"))
@@ -410,6 +419,98 @@ final class SignedDistributionTests: XCTestCase {
         XCTAssertFalse(gh.logText().contains("release upload"), gh.logText())
     }
 
+    func testOfficialVerifierRejectsSymlinkAppAndWrongBundleIdentifier() throws {
+        let fake = try installFakeAppleTools()
+        let signedDist = uniqueTemp()
+        let signedApp = try makeAppBundle(architectures: ["arm64", "x86_64"])
+        let packed = try runSigned(
+            [
+                "--version", "0.1.0-rc.1",
+                "--output", signedDist.path,
+                "--fake-app", signedApp.path,
+                "--identity", "Developer ID Application: UsageInk Test (ABCD123456)",
+                "--team", "ABCD123456",
+                "--notary-profile", "usageink-test",
+            ],
+            extraEnv: fake.env()
+        )
+        XCTAssertEqual(packed.status, 0, packed.output)
+
+        let symlinkDist = uniqueTemp()
+        let staging = uniqueTemp()
+        let link = staging.appendingPathComponent("UsageInk.app")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: signedApp)
+        let symlinkZip = symlinkDist.appendingPathComponent("UsageInk-0.1.0-rc.1.app.zip")
+        let zipped = try run("/usr/bin/zip", ["-y", "-r", symlinkZip.path, "UsageInk.app"], directory: staging)
+        XCTAssertEqual(zipped.status, 0, zipped.output)
+        try writeChecksums(in: symlinkDist, zipName: "UsageInk-0.1.0-rc.1.app.zip")
+        var env = fake.env()
+        env["USAGEINK_DEVELOPMENT_TEAM"] = "ABCD123456"
+        let symlinkResult = try runVerifyAssets(tag: "0.1.0-rc.1", dist: symlinkDist, extraEnv: env)
+        XCTAssertNotEqual(symlinkResult.status, 0, symlinkResult.output)
+        XCTAssertTrue(
+            symlinkResult.output.contains("symlink") || symlinkResult.output.contains("unpack root"),
+            symlinkResult.output
+        )
+
+        let nestedDist = uniqueTemp()
+        let nestedRoot = uniqueTemp().appendingPathComponent("nested")
+        try FileManager.default.createDirectory(at: nestedRoot, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: signedApp, to: nestedRoot.appendingPathComponent("UsageInk.app"))
+        let nestedZip = nestedDist.appendingPathComponent("UsageInk-0.1.0-rc.1.app.zip")
+        let nestedZipped = try run("/usr/bin/ditto", ["-c", "-k", "--keepParent", nestedRoot.path, nestedZip.path])
+        XCTAssertEqual(nestedZipped.status, 0, nestedZipped.output)
+        try writeChecksums(in: nestedDist, zipName: "UsageInk-0.1.0-rc.1.app.zip")
+        let nestedResult = try runVerifyAssets(tag: "0.1.0-rc.1", dist: nestedDist, extraEnv: env)
+        XCTAssertNotEqual(nestedResult.status, 0, nestedResult.output)
+        XCTAssertTrue(
+            nestedResult.output.contains("archive root") || nestedResult.output.contains("unpack root") || nestedResult.output.contains("UsageInk.app"),
+            nestedResult.output
+        )
+
+        let wrongDist = uniqueTemp()
+        let wrongApp = try makeAppBundle(architectures: ["arm64", "x86_64"], bundleIdentifier: "com.example.Wrong")
+        let wrongPacked = try runSigned(
+            [
+                "--version", "0.1.0-rc.1",
+                "--output", wrongDist.path,
+                "--fake-app", wrongApp.path,
+                "--identity", "Developer ID Application: UsageInk Test (ABCD123456)",
+                "--team", "ABCD123456",
+                "--notary-profile", "usageink-test",
+            ],
+            extraEnv: fake.env()
+        )
+        XCTAssertEqual(wrongPacked.status, 0, wrongPacked.output)
+        let wrong = try runVerifyAssets(tag: "0.1.0-rc.1", dist: wrongDist, extraEnv: env)
+        XCTAssertNotEqual(wrong.status, 0, wrong.output)
+        XCTAssertTrue(wrong.output.contains("CFBundleIdentifier") || wrong.output.contains("com.example.Wrong"), wrong.output)
+    }
+
+    func testDirectAttachDraftReleaseRefusesUnsignedZip() throws {
+        let dist = uniqueTemp()
+        let app = try makeAppBundle(architectures: ["arm64", "x86_64"])
+        let packed = try run(
+            root.appendingPathComponent("scripts/package-release.sh").path,
+            ["--version", "0.1.0-rc.1", "--output", dist.path, "--fake-app", app.path]
+        )
+        XCTAssertEqual(packed.status, 0, packed.output)
+        try addDraftEvidence(to: dist, tag: "0.1.0-rc.1")
+
+        let gh = try installFakeGh()
+        var env = gh.env(mode: "missing")
+        env["USAGEINK_DEVELOPMENT_TEAM"] = "ABCD123456"
+        env["USAGEINK_TAG"] = "0.1.0-rc.1"
+        env["USAGEINK_DIST"] = dist.path
+        env["USAGEINK_RELEASE_NOTES"] = root.appendingPathComponent("docs/release-notes/TEMPLATE.md").path
+
+        let result = try runAttachDraft(tag: "0.1.0-rc.1", dist: dist, extraEnv: env)
+        XCTAssertNotEqual(result.status, 0, result.output)
+        XCTAssertFalse(gh.logText().contains("release create"), gh.logText())
+        XCTAssertFalse(gh.logText().contains("release upload"), gh.logText())
+        XCTAssertFalse(gh.logText().contains("--clobber"), gh.logText())
+    }
+
     func testVerifySignedAppChecksSpctlSource() throws {
         let app = try makeAppBundle(architectures: ["arm64", "x86_64"])
         let fake = try installFakeAppleTools()
@@ -457,6 +558,27 @@ final class SignedDistributionTests: XCTestCase {
             ["--tag", tag, "--dist", dist.path, "--team", env["USAGEINK_DEVELOPMENT_TEAM"] ?? "ABCD123456"],
             extraEnv: env
         )
+    }
+
+    private func runAttachDraft(tag: String, dist: URL, extraEnv: [String: String]) throws -> (status: Int32, output: String) {
+        var env = extraEnv
+        env["USAGEINK_TAG"] = tag
+        env["USAGEINK_DIST"] = dist.path
+        env["USAGEINK_RELEASE_NOTES"] = root.appendingPathComponent("docs/release-notes/TEMPLATE.md").path
+        return try run(
+            root.appendingPathComponent("scripts/attach-draft-release.sh").path,
+            ["--tag", tag, "--dist", dist.path, "--team", env["USAGEINK_DEVELOPMENT_TEAM"] ?? "ABCD123456"],
+            extraEnv: env
+        )
+    }
+
+    private func writeChecksums(in dist: URL, zipName: String) throws {
+        let result = try run(
+            "/bin/sh",
+            ["-c", "shasum -a 256 \"$1\" | awk '{print $1 \"  \" $2}' > SHA256SUMS", "shasum", zipName],
+            directory: dist
+        )
+        XCTAssertEqual(result.status, 0, result.output)
     }
 
     private func addDraftEvidence(to dist: URL, tag: String) throws {
@@ -511,11 +633,31 @@ final class SignedDistributionTests: XCTestCase {
         return url
     }
 
-    private func makeAppBundle(architectures: [String]) throws -> URL {
+    private func makeAppBundle(
+        architectures: [String],
+        bundleIdentifier: String = "com.patrickfu.UsageInk"
+    ) throws -> URL {
         let app = uniqueTemp().appendingPathComponent("UsageInk.app")
         let macos = app.appendingPathComponent("Contents/MacOS")
         try FileManager.default.createDirectory(at: macos, withIntermediateDirectories: true)
         try compileExecutable(to: macos.appendingPathComponent("UsageInk"), architectures: architectures)
+        let plist = """
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key>
+    <string>UsageInk</string>
+    <key>CFBundleIdentifier</key>
+    <string>\(bundleIdentifier)</string>
+    <key>CFBundleName</key>
+    <string>UsageInk</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+</dict>
+</plist>
+"""
+        try plist.write(to: app.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8)
         return app
     }
 
