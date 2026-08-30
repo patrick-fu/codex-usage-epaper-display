@@ -2,6 +2,8 @@
 # Attach candidate assets only to a draft GitHub Release.
 # Published or immutable releases are a hard fail: no upload, no clobber,
 # no asset mutation. Create is always --draft.
+# This primitive does not verify Developer ID, notarization, or staple.
+# Official GitHub assets must use scripts/attach-signed-draft-release.sh.
 set -eu
 root="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
 tag=$("$root/scripts/release-tag-name.sh")

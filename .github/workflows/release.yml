@@ -1,6 +1,11 @@
 name: Release
-# Unsigned Universal draft assets only. Do not run Developer ID signing or
-# Apple notarization in this workflow.
+# Unsigned Universal verification only. Do not run Developer ID signing or
+# Apple notarization in this workflow. Do not attach GitHub Release assets
+# here: unsigned package-release.sh output is not official distribution.
+# Official signed attach is a local operator gate:
+#   scripts/attach-signed-draft-release.sh
+# Do not invoke scripts/attach-draft-release.sh from this workflow.
+# Never set contents: write; this workflow must not attach or clobber drafts.
 
 
 on:
@@ -30,7 +35,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 90
     permissions:
-      contents: write
+      contents: read
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
     steps:
@@ -72,14 +77,11 @@ jobs:
         with:
           name: usageink-release-dist
           path: dist/
-      - name: Attach draft GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          USAGEINK_TAG: ${{ steps.meta.outputs.tag }}
-          USAGEINK_DIST: dist
+      - name: Keep unsigned assets off GitHub Releases
         run: |
           set -eu
-          ./scripts/attach-draft-release.sh
+          echo "Refusing CI attach of unsigned app ZIP"
+          echo "Official attach is local-only after signed notarized stapled verification"
 
   verify-published:
     name: Post-publish verification

@@ -8,7 +8,15 @@ final class SignedDistributionTests: XCTestCase {
         let signed = try read("scripts/package-signed-release.sh")
         let sign = try read("scripts/sign-developer-id.sh")
         let verify = try read("scripts/verify-signed-app.sh")
-        for (name, text) in [("package", signed), ("sign", sign), ("verify", verify)] {
+        let verifyAssets = try read("scripts/verify-signed-release-assets.sh")
+        let attachSigned = try read("scripts/attach-signed-draft-release.sh")
+        for (name, text) in [
+            ("package", signed),
+            ("sign", sign),
+            ("verify", verify),
+            ("verify-assets", verifyAssets),
+            ("attach-signed", attachSigned),
+        ] {
             XCTAssertFalse(text.contains("codesign --deep"), name)
             XCTAssertFalse(text.contains(" --deep "), name)
             XCTAssertFalse(text.contains("find-identity"), name)
@@ -31,21 +39,43 @@ final class SignedDistributionTests: XCTestCase {
         XCTAssertTrue(verify.contains("Notarized Developer ID"))
         XCTAssertTrue(verify.contains("verify-universal-app.sh"))
         XCTAssertTrue(verify.contains("--verify --strict"))
+        XCTAssertTrue(verifyAssets.contains("verify-signed-app.sh"))
+        XCTAssertTrue(verifyAssets.contains("SHA256SUMS mismatch") || verifyAssets.contains("shasum -a 256 -c"))
+        XCTAssertTrue(attachSigned.contains("verify-signed-release-assets.sh"))
+        XCTAssertTrue(attachSigned.contains("attach-draft-release.sh"))
+        XCTAssertTrue(attachSigned.contains("GITHUB_ACTIONS"))
+        XCTAssertFalse(attachSigned.contains("package-release.sh"))
+        XCTAssertFalse(attachSigned.contains("package-signed-release.sh"))
     }
 
     func testCIAndReleaseWorkflowsStayUnsigned() throws {
         let ci = try read(".github/workflows/ci.yml")
         let release = try read(".github/workflows/release.yml")
         let ciScript = try read("scripts/ci.sh")
-        for (name, text) in [("ci.yml", ci), ("release.yml", release), ("ci.sh", ciScript)] {
+        for (name, text) in [("ci.yml", ci), ("ci.sh", ciScript)] {
             XCTAssertFalse(text.contains("package-signed-release.sh"), name)
             XCTAssertFalse(text.contains("notarytool"), name)
             XCTAssertFalse(text.contains("Developer ID Application"), name)
             XCTAssertFalse(text.contains("stapler"), name)
         }
+        XCTAssertFalse(release.contains("package-signed-release.sh"))
+        XCTAssertFalse(release.contains("notarytool"))
+        XCTAssertFalse(release.contains("Developer ID Application"))
+        XCTAssertFalse(release.contains("stapler"))
+        XCTAssertFalse(release.contains("--clobber"))
         XCTAssertTrue(ci.contains("does not claim Release Ready") || ci.contains("Synthetic fixtures only"))
         XCTAssertTrue(release.contains("scripts/package-release.sh"))
+        XCTAssertTrue(release.contains("scripts/attach-signed-draft-release.sh"))
         XCTAssertTrue(ciScript.contains("package-release.sh"))
+        for line in release.split(whereSeparator: \.isNewline).map(String.init) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.contains("attach-draft-release.sh") {
+                XCTAssertTrue(trimmed.hasPrefix("#"), "CI must not invoke attach-draft-release.sh: \(line)")
+            }
+            if trimmed.contains("contents: write") {
+                XCTAssertTrue(trimmed.hasPrefix("#"), "release workflow must not grant contents: write: \(line)")
+            }
+        }
     }
 
     func testSignedPackageRefusesMissingIdentityTeamAndNotaryProfile() throws {
@@ -256,6 +286,130 @@ final class SignedDistributionTests: XCTestCase {
         XCTAssertFalse(log.contains("--deep"), log)
     }
 
+    func testOfficialAttachRejectsUnsignedMismatchedAndUnstapledAssets() throws {
+        let unsignedDist = uniqueTemp()
+        let unsignedApp = try makeAppBundle(architectures: ["arm64", "x86_64"])
+        let packed = try run(
+            root.appendingPathComponent("scripts/package-release.sh").path,
+            ["--version", "0.1.0-rc.1", "--output", unsignedDist.path, "--fake-app", unsignedApp.path]
+        )
+        XCTAssertEqual(packed.status, 0, packed.output)
+        try addDraftEvidence(to: unsignedDist, tag: "0.1.0-rc.1")
+
+        let fake = try installFakeAppleTools()
+        let gh = try installFakeGh()
+        var unsignedEnv = fake.env()
+        unsignedEnv.merge(gh.env(mode: "missing")) { _, new in new }
+        unsignedEnv["USAGEINK_DEVELOPMENT_TEAM"] = "ABCD123456"
+        unsignedEnv["FAKE_SPCTL_ACCEPTED"] = "0"
+        unsignedEnv["FAKE_SPCTL_SOURCE"] = "unsigned"
+
+        let unsignedVerify = try runVerifyAssets(tag: "0.1.0-rc.1", dist: unsignedDist, extraEnv: unsignedEnv)
+        XCTAssertNotEqual(unsignedVerify.status, 0, unsignedVerify.output)
+        XCTAssertTrue(
+            unsignedVerify.output.contains("spctl") || unsignedVerify.output.contains("unsigned"),
+            unsignedVerify.output
+        )
+
+        gh.resetLog()
+        let unsignedAttach = try runAttachSigned(tag: "0.1.0-rc.1", dist: unsignedDist, extraEnv: unsignedEnv)
+        XCTAssertNotEqual(unsignedAttach.status, 0, unsignedAttach.output)
+        XCTAssertFalse(gh.logText().contains("release create"), gh.logText())
+        XCTAssertFalse(gh.logText().contains("release upload"), gh.logText())
+
+        let signedDist = uniqueTemp()
+        let signedApp = try makeAppBundle(architectures: ["arm64", "x86_64"])
+        let signed = try runSigned(
+            [
+                "--version", "0.1.0-rc.1",
+                "--output", signedDist.path,
+                "--fake-app", signedApp.path,
+                "--identity", "Developer ID Application: UsageInk Test (ABCD123456)",
+                "--team", "ABCD123456",
+                "--notary-profile", "usageink-test",
+            ],
+            extraEnv: fake.env()
+        )
+        XCTAssertEqual(signed.status, 0, signed.output)
+        try addDraftEvidence(to: signedDist, tag: "0.1.0-rc.1")
+        let sums = signedDist.appendingPathComponent("SHA256SUMS")
+        let originalSums = try String(contentsOf: sums, encoding: .utf8)
+        try "deadbeef  UsageInk-0.1.0-rc.1.app.zip\n".write(to: sums, atomically: true, encoding: .utf8)
+
+        var signedEnv = fake.env()
+        signedEnv.merge(gh.env(mode: "missing")) { _, new in new }
+        signedEnv["USAGEINK_DEVELOPMENT_TEAM"] = "ABCD123456"
+
+        gh.resetLog()
+        let mismatch = try runVerifyAssets(tag: "0.1.0-rc.1", dist: signedDist, extraEnv: signedEnv)
+        XCTAssertNotEqual(mismatch.status, 0, mismatch.output)
+        XCTAssertTrue(
+            mismatch.output.contains("mismatch") || mismatch.output.contains("SHA256SUMS") || mismatch.output.contains("FAILED"),
+            mismatch.output
+        )
+        let mismatchAttach = try runAttachSigned(tag: "0.1.0-rc.1", dist: signedDist, extraEnv: signedEnv)
+        XCTAssertNotEqual(mismatchAttach.status, 0, mismatchAttach.output)
+        XCTAssertFalse(gh.logText().contains("release create"), gh.logText())
+        XCTAssertFalse(gh.logText().contains("release upload"), gh.logText())
+
+        try originalSums.write(to: sums, atomically: true, encoding: .utf8)
+        signedEnv["FAKE_STAPLER_VALIDATE"] = "fail"
+        gh.resetLog()
+        let unstapled = try runVerifyAssets(tag: "0.1.0-rc.1", dist: signedDist, extraEnv: signedEnv)
+        XCTAssertNotEqual(unstapled.status, 0, unstapled.output)
+        XCTAssertTrue(unstapled.output.contains("staple") || unstapled.output.contains("stapler") || unstapled.output.contains("validate"), unstapled.output)
+        let unstapledAttach = try runAttachSigned(tag: "0.1.0-rc.1", dist: signedDist, extraEnv: signedEnv)
+        XCTAssertNotEqual(unstapledAttach.status, 0, unstapledAttach.output)
+        XCTAssertFalse(gh.logText().contains("release create"), gh.logText())
+        XCTAssertFalse(gh.logText().contains("release upload"), gh.logText())
+        XCTAssertFalse(gh.logText().contains("--clobber"), gh.logText())
+    }
+
+    func testAttachSignedDraftReleaseUploadsVerifiedAssetsAndRefusesGitHubActions() throws {
+        let dist = uniqueTemp()
+        let app = try makeAppBundle(architectures: ["arm64", "x86_64"])
+        let fake = try installFakeAppleTools()
+        let packed = try runSigned(
+            [
+                "--version", "0.1.0-rc.1",
+                "--output", dist.path,
+                "--fake-app", app.path,
+                "--identity", "Developer ID Application: UsageInk Test (ABCD123456)",
+                "--team", "ABCD123456",
+                "--notary-profile", "usageink-test",
+            ],
+            extraEnv: fake.env()
+        )
+        XCTAssertEqual(packed.status, 0, packed.output)
+        try addDraftEvidence(to: dist, tag: "0.1.0-rc.1")
+
+        let gh = try installFakeGh()
+        var env = fake.env()
+        env.merge(gh.env(mode: "missing")) { _, new in new }
+        env["USAGEINK_DEVELOPMENT_TEAM"] = "ABCD123456"
+
+        let created = try runAttachSigned(tag: "0.1.0-rc.1", dist: dist, extraEnv: env)
+        XCTAssertEqual(created.status, 0, created.output)
+        XCTAssertTrue(gh.logText().contains("release create"), gh.logText())
+        XCTAssertTrue(gh.logText().contains("--draft"), gh.logText())
+        XCTAssertFalse(gh.logText().contains("--clobber"), gh.logText())
+
+        gh.resetLog()
+        env.merge(gh.env(mode: "draft")) { _, new in new }
+        let updated = try runAttachSigned(tag: "0.1.0-rc.1", dist: dist, extraEnv: env)
+        XCTAssertEqual(updated.status, 0, updated.output)
+        XCTAssertTrue(gh.logText().contains("release upload"), gh.logText())
+        XCTAssertTrue(gh.logText().contains("--clobber"), gh.logText())
+
+        gh.resetLog()
+        env["GITHUB_ACTIONS"] = "true"
+        let refused = try runAttachSigned(tag: "0.1.0-rc.1", dist: dist, extraEnv: env)
+        XCTAssertNotEqual(refused.status, 0, refused.output)
+        XCTAssertTrue(refused.output.contains("GitHub Actions"), refused.output)
+        XCTAssertFalse(gh.logText().contains("release create"), gh.logText())
+        XCTAssertFalse(gh.logText().contains("release upload"), gh.logText())
+    }
+
     func testVerifySignedAppChecksSpctlSource() throws {
         let app = try makeAppBundle(architectures: ["arm64", "x86_64"])
         let fake = try installFakeAppleTools()
@@ -283,6 +437,68 @@ final class SignedDistributionTests: XCTestCase {
 
     private func runSigned(_ arguments: [String], extraEnv: [String: String]) throws -> (status: Int32, output: String) {
         try run(root.appendingPathComponent("scripts/package-signed-release.sh").path, arguments, extraEnv: extraEnv)
+    }
+
+    private func runVerifyAssets(tag: String, dist: URL, extraEnv: [String: String]) throws -> (status: Int32, output: String) {
+        try run(
+            root.appendingPathComponent("scripts/verify-signed-release-assets.sh").path,
+            ["--tag", tag, "--dist", dist.path, "--team", extraEnv["USAGEINK_DEVELOPMENT_TEAM"] ?? "ABCD123456"],
+            extraEnv: extraEnv
+        )
+    }
+
+    private func runAttachSigned(tag: String, dist: URL, extraEnv: [String: String]) throws -> (status: Int32, output: String) {
+        var env = extraEnv
+        env["USAGEINK_TAG"] = tag
+        env["USAGEINK_DIST"] = dist.path
+        env["USAGEINK_RELEASE_NOTES"] = root.appendingPathComponent("docs/release-notes/TEMPLATE.md").path
+        return try run(
+            root.appendingPathComponent("scripts/attach-signed-draft-release.sh").path,
+            ["--tag", tag, "--dist", dist.path, "--team", env["USAGEINK_DEVELOPMENT_TEAM"] ?? "ABCD123456"],
+            extraEnv: env
+        )
+    }
+
+    private func addDraftEvidence(to dist: URL, tag: String) throws {
+        try "draft evidence\n".write(
+            to: dist.appendingPathComponent("release-evidence-\(tag).md"),
+            atomically: true,
+            encoding: .utf8
+        )
+    }
+
+    private struct FakeGh {
+        var binDirectory: URL
+        var logFile: URL
+
+        func env(mode: String, extra: [String: String] = [:]) -> [String: String] {
+            var values = extra
+            values["PATH"] = binDirectory.path + ":" + (ProcessInfo.processInfo.environment["PATH"] ?? "")
+            values["FAKE_GH_LOG"] = logFile.path
+            values["FAKE_GH_MODE"] = mode
+            return values
+        }
+
+        func logText() -> String {
+            (try? String(contentsOf: logFile, encoding: .utf8)) ?? ""
+        }
+
+        func resetLog() {
+            try? Data().write(to: logFile)
+        }
+    }
+
+    private func installFakeGh() throws -> FakeGh {
+        let dir = uniqueTemp()
+        let log = dir.appendingPathComponent("gh.log")
+        try Data().write(to: log)
+        let gh = dir.appendingPathComponent("gh")
+        try FileManager.default.copyItem(
+            at: root.appendingPathComponent("Tests/UsageInkTests/fixtures/fake-gh.sh"),
+            to: gh
+        )
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: gh.path)
+        return FakeGh(binDirectory: dir, logFile: log)
     }
 
     private func read(_ relative: String) throws -> String {
@@ -372,6 +588,7 @@ final class SignedDistributionTests: XCTestCase {
         var env = ProcessInfo.processInfo.environment
         env.removeValue(forKey: "CODE_SIGN_IDENTITY")
         env.removeValue(forKey: "DEVELOPMENT_TEAM")
+        env.removeValue(forKey: "GITHUB_ACTIONS")
         for (key, value) in extraEnv {
             env[key] = value
         }
