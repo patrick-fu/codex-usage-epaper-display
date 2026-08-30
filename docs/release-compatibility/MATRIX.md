@@ -37,7 +37,7 @@ Status values: `unverified` | `pass` | `fail`. Host observation is not a pass.
 
 ## Filling rules
 
-1. Install from the Release ZIP after SHA256SUMS verification, using the official first-open then Privacy & Security Open Anyway path.
+1. Install from the Release ZIP after SHA256SUMS verification, using the official Developer ID signed, notarized, stapled normal first-open path. Verify with codesign, spctl, and stapler. Local unsigned copies are not this evidence.
 2. Launch the app and open the menu on that row.
 3. Run the synthetic local parser path (no real account values).
 4. Perform bind/Refresh only on the single physical row.

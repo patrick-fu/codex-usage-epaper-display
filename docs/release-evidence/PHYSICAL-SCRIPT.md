@@ -18,8 +18,9 @@ contribute only its SHA-256.
 
 ## Preconditions
 
-- Unsigned Universal build of the exact RC tag/commit is installed via checksum
-  then `/Applications` then one normal first open then Privacy & Security Open Anyway.
+- Developer ID signed, Apple notarized, and stapled Universal build of the exact
+  RC tag/commit is installed via checksum then `/Applications` then one normal
+  first open. Local unsigned copies are not this evidence.
 - Synthetic test chart exposes orientation, polarity, edges, text, and red/black
   regions without real account or Local Activity data.
 - Bluetooth and source-permission tests start from a fresh install/first run.

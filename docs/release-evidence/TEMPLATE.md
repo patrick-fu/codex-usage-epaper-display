@@ -22,9 +22,13 @@ Bounded fields only. Mark human/hardware/GitHub gates `PREPARED` or `BLOCKED` un
 
 ## Signing assessment
 
-- codesign and spctl status
-- No Developer ID signing
-- No notarization
+- codesign --verify --deep --strict status
+- spctl --assess --type execute status
+- stapler validate status
+- Developer ID signing: required pass
+- Apple notarization: required pass
+- Stapling: required pass
+- Record status only; no certificate subject, Team ID, keychain path, Apple ID, or notarization credential
 
 ## Automation
 
@@ -51,7 +55,7 @@ Bounded fields only. Mark human/hardware/GitHub gates `PREPARED` or `BLOCKED` un
 
 ## Installation/release
 
-- Gatekeeper-path results
+- Normal first-open results for signed/notarized official assets
 - Pre-publish checksum verification result
 - Bilingual-doc result
 - Known limitations

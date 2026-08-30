@@ -15,9 +15,9 @@ The first V1 candidate is `0.1.0-rc.1`; later candidates increment `N` as `0.1.0
 
 ## Scope and non-goals
 
-This ADR fixes the verification, compatibility, unsigned-installation, release-evidence, rollback, and disclosure contracts for UsageInk V1. It supplements ADR 0001's state and best-effort **Refresh** contract and ADR 0002's local-data and privacy contract; it does not redefine them.
+This ADR fixes the verification, compatibility, signed-installation, release-evidence, rollback, and disclosure contracts for UsageInk V1. It supplements ADR 0001's state and best-effort **Refresh** contract and ADR 0002's local-data and privacy contract; it does not redefine them.
 
-It does not promise a signed/notarized distribution, App Store delivery, automatic updates, telemetry, support bundles, a remote verification service, firmware flashing, custom firmware, or verification of hardware outside the exact tuple below.
+Official GitHub Release assets MUST be Developer ID signed, Apple notarized, and stapled. Local, CI, and other non-release builds MAY remain ad-hoc unsigned and MUST NOT be presented as official distribution. This ADR does not promise App Store delivery, automatic updates, telemetry, support bundles, a remote verification service, firmware flashing, custom firmware, or verification of hardware outside the exact tuple below.
 
 ## Automation gate
 
@@ -67,7 +67,7 @@ UsageInk requires Codex `>= 0.147.0` plus a successful runtime capability probe.
 
 Only the exact `EPD-nRF5` / 4.2-inch 400×300 `UC8176 BWR` tuple, firmware byte, board, MTU, and mode recorded for an RC are verified. Other panels, boards, firmware, modes, and unrecorded tuple combinations are unsupported/unverified and MUST be disclosed as such.
 
-## Unsigned installation and removal
+## Signed installation and removal
 
 Distribution is GitHub Release only. Each release MUST publish exactly these primary installation assets:
 
@@ -76,9 +76,9 @@ Distribution is GitHub Release only. Each release MUST publish exactly these pri
 
 The versioned evidence manifest is an additional evidence asset, not a third installation asset.
 
-The English and Chinese README/release installation sections MUST be equivalent and instruct users to download only from the GitHub Release, verify the app ZIP against `SHA256SUMS`, unzip it, move `UsageInk.app` to `/Applications`, and make one normal first open attempt. If macOS blocks it, the official path is System Settings → Privacy & Security → **Open Anyway**, followed by confirmation. Documentation MUST link to Apple's [Open Anyway instructions](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac); Finder right-click Open MUST NOT be presented as the primary path.
+Official GitHub Release assets MUST be signed with a Developer ID Application certificate, notarized by Apple, and stapled. The English and Chinese README/release installation sections MUST be equivalent and instruct users to download only from the GitHub Release, verify the app ZIP against `SHA256SUMS`, unzip it, move `UsageInk.app` to `/Applications`, make one normal first open attempt, and verify signature and notarization with `codesign --verify --deep --strict`, `spctl --assess --type execute`, and `stapler validate`. Documentation MUST link to Apple's [notarizing macOS software](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) documentation. Finder right-click Open and Privacy & Security **Open Anyway** MUST NOT be presented as the official GitHub Release path.
 
-Those documents MUST warn that the app is unsigned and not notarized, that running unverified software has risk, and that organizational MDM/security policy can block installation. They MUST NOT instruct users to remove the quarantine attribute with `xattr`, weaken Gatekeeper globally, or grant Full Disk Access. The app requests Bluetooth permission when required, and source access may present `sourcePermissionDenied`; neither is a Full Disk Access promise.
+Those documents MUST state that official GitHub Release assets are Developer ID signed, Apple notarized, and stapled; that local non-release builds, including ad-hoc CI and developer copies, are not official distribution and may be unsigned; and that organizational MDM/security policy can still block installation. They MUST NOT instruct users to remove the quarantine attribute with `xattr`, weaken Gatekeeper globally, or grant Full Disk Access. They MUST NOT claim a current unsigned candidate or local build is already signed or Release Ready. The app requests Bluetooth permission when required, and source access may present `sourcePermissionDenied`; neither is a Full Disk Access promise.
 
 Uninstall means moving `UsageInk.app` from `/Applications` to Trash. Removing the app does not necessarily remove Application Support data. The documents MUST define **Reset UsageInk Data** as the confirmed in-app action that clears the two ADR 0002 stores and preferences, never alters `~/.codex` or device FDS, and does not issue `0x99`.
 
@@ -89,7 +89,7 @@ The English and Chinese README, first-run disclosure, About screen, and release 
 - the Codex app-server protocol, its schema, and quota buckets are experimental; unsupported/missing buckets degrade honestly;
 - Local Activity is derived only from Codex activity observed on the current Mac; TPS is selected-window output tokens per elapsed second, and Cache hit rate is the local-Today token-weighted `sum(cachedInput) / sum(input)` when coverage is complete;
 - battery operation has no longevity promise and external power is recommended;
-- GitHub assets are unsigned and not notarized; backup exclusion is not a guarantee; and
+- official GitHub Release assets are Developer ID signed, Apple notarized, and stapled; local non-release builds are not official distribution; backup exclusion is not a guarantee; and
 - V1 has no automatic update, support bundle, telemetry, export, or upload, and all unverified hardware is unsupported.
 
 ## Release evidence manifest
@@ -100,10 +100,10 @@ Each published final version MUST have a versioned manifest at `docs/release-evi
 | --- | --- |
 | Source/build | Annotated RC tag and final annotated tag; one identical commit SHA for both; `dirty=false`; path-independent/redacted build recipe invocation that contains no local path; deployment target; toolchain, Xcode, Swift, and build-macOS versions. |
 | Assets | Exact asset names, byte sizes, SHA-256 values, and lipo slices. |
-| Signing assessment | Observed `codesign` and `spctl` command/status output summarized as status; explicitly state no Developer ID signing and no notarization. |
+| Signing assessment | Observed `codesign`, `spctl`, and `stapler` command/status output summarized as status; MUST record Developer ID signing, Apple notarization, and stapling as pass. MUST NOT record certificate subject, Team ID, keychain path, Apple ID, or notarization credentials. |
 | Automation | CI run URLs, result, fixture version, and test counts by suite. |
 | Physical and compatibility | Date; operator role (not identity); architecture/OS rows; real-Codex valid pass/fail plus exact Codex version and runtime probe/schema outcome; exact hardware tuple/firmware byte/board/panel/MTU/mode and post-`INIT` `rle=1` advertisement state; measured timeout comparison to ADR 0001; and manual synthetic-chart inspection pass/fail. It MAY include only the SHA-256 of a privacy-reviewed synthetic-chart photo held in a non-published evidence area; it MUST NOT publish, link, or attach that photo. |
-| Installation/release | Gatekeeper-path results, pre-publish checksum verification result, bilingual-doc result, known limitations, and the stable release-workflow run URL/job that is authoritative for post-publish GitHub verification. |
+| Installation/release | Normal first-open results for the signed/notarized official assets, pre-publish checksum verification result, bilingual-doc result, known limitations, and the stable release-workflow run URL/job that is authoritative for post-publish GitHub verification. |
 | Privacy | Privacy scan pass/fail only. |
 
 The manifest is generated from evidence for the exact RC tag/commit. It MUST NOT be required to exist in the tagged commit or retarget that tag. After the RC passes, it records the same-commit final tag and identical asset checksums. It MAY be attached after the tags as a draft-release evidence asset and committed separately at `docs/release-evidence/<version>.md` on the default branch. Its stable release-workflow URL/job records the final post-publish verification result; the immutable release asset MUST NOT be rewritten to pretend that result was known before publication.
@@ -121,7 +121,8 @@ Release Ready is closed: every mandatory test, physical-script step, inspection,
 - failure of any required physical-script step, manual pixel inspection, required sleep/recovery scenario, or timeout default comparison;
 - missing successful real Codex smoke/capability evidence;
 - missing two-architecture/macOS 14 matrix or required current-macOS smoke;
-- missing bilingual disclosure/installation material or a failed official unsigned first-open → Privacy & Security **Open Anyway** path;
+- missing bilingual disclosure/installation material or a failed official signed/notarized normal first-open path;
+- missing Developer ID signature, Apple notarization, or staple; failed `codesign`/`spctl`/`stapler` assessment;
 - missing universal asset or checksum; and
 - a failed raw transfer, or a failed RLE transfer when the exact tuple advertised `rle=1`.
 
@@ -143,7 +144,7 @@ After a Codex update, a capability failure MUST degrade safely and prompt a patc
 4. Bluetooth denial/re-enable, Local Activity `sourcePermissionDenied`, first run, black/red/`0x05` disconnects, sleep/wake, same-session retry versus reconnect, wakeup-pin confirmation/no-write trace, and reset/unbind all produce the specified safe state transitions with no forbidden writes. Any physical-script step or manual inspection failure blocks the RC.
 5. A test build below Codex `0.147.0` or with a failed probe shows honest degradation. Separately, a volunteer operator's real signed-in Codex smoke produces a structurally valid Usage Snapshot through all three required RPCs; the manifest contains only version, probe/schema outcome, and pass/fail. Synthetic `authRequired` does not replace this smoke.
 6. All bundled code has `arm64` and `x86_64` lipo slices. Real-Mac rows cover latest-stable arm64, latest Apple-supported Intel `>= 14`, and a latest 14.x row (which may overlap); each covers install/launch/menu/synthetic parser. BLE bind/Refresh runs on at least one Physical-device row. An unrun cell is unverified, and no hardware or future-Codex claim is inferred.
-7. Both language documents use checksum → `/Applications` → first normal open → Privacy & Security **Open Anyway** as the unsigned path, explain the risks/MDM limitation, and contain no `xattr` or Full Disk Access instruction. Failure of this official path blocks the RC.
+7. Both language documents use checksum → `/Applications` → normal first open of Developer ID signed, notarized, stapled assets, plus `codesign`/`spctl`/`stapler` verification. They distinguish local non-release builds, explain the MDM limitation, and contain no `xattr`, Full Disk Access, or **Open Anyway** official path. Failure of this official path blocks the RC.
 8. `0.1.0-rc.N` is annotated from a clean commit. Only a passing candidate creates annotated `0.1.0` at the same SHA with exactly identical checksummed assets; the manifest records both tags/shared SHA. A failed candidate increments `N` and contributes neither assets nor evidence to the next candidate.
 9. The manifest is generated after the tags without retargeting either, is attached to the draft release and separately committed on the default branch, contains only bounded evidence and the stable release-workflow URL/job, and passes a privacy scan with no account, path, payload, log, photo, or real-screen data. Its optional photo hash identifies only a privacy-reviewed synthetic image held outside published evidence.
 10. Post-publish, the release-workflow job passes `gh release verify 0.1.0` and `gh release verify-asset 0.1.0 <local-asset>` for every uploaded non-source asset, never GitHub-generated source ZIP/tarball. A command failure triggers immediate withdrawal and cannot be backfilled into immutable assets as a pre-publish result.
@@ -151,7 +152,8 @@ After a Codex update, a capability failure MUST degrade safely and prompt a patc
 
 ## Official evidence URLs
 
-- Apple Support: [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac) and [Safely open apps on your Mac](https://support.apple.com/en-us/102445) establish the first-open then Privacy & Security **Open Anyway** flow and its security implications.
+- Apple Developer: [Notarizing macOS software before distribution](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) establishes Developer ID signing, Apple notarization, and stapling for software distributed outside the App Store.
+- Apple Support: [Safely open apps on your Mac](https://support.apple.com/en-us/102445) describes Gatekeeper assessment of signed/notarized apps. Privacy & Security **Open Anyway** is not the official GitHub Release path.
 - Apple Developer: [Building a universal macOS binary](https://developer.apple.com/documentation/Apple-Silicon/building-a-universal-macos-binary) defines `arm64`/`x86_64` universal binaries.
 - Apple Developer: [Code Signing Tasks](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/Procedures/Procedures.html) documents `codesign`/`spctl` assessment and its policy limitations.
 - GitHub Docs: [Verifying the integrity of a release](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity) and [Immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) define GitHub asset and immutable-release verification.
@@ -160,4 +162,4 @@ After a Codex update, a capability failure MUST degrade safely and prompt a patc
 
 - `docs/adr/0001-refresh-and-recovery-state-model.md`: canonical Refresh, recovery, virtual-time, retry, Panel Trust, and timeout requirements.
 - `docs/adr/0002-local-persistence-and-privacy-boundaries.md`: local stores, privacy scan boundary, no rendered temporary files, destructive-action, migration, corruption, and disclosure requirements.
-- Issue #1: V1 destination, target hardware, macOS 14+, Universal Binary, unsigned GitHub Release, and bilingual-document constraints.
+- Issue #1: V1 destination, target hardware, macOS 14+, Universal Binary, GitHub Release, and bilingual-document constraints. This ADR supersedes Issue #1's unsigned-distribution assumption: official GitHub Release assets MUST be Developer ID signed, Apple notarized, and stapled.

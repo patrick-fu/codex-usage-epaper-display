@@ -221,15 +221,15 @@ final class ReleaseCandidateTests: XCTestCase {
         let disclosure = FirstRunDisclosure.bilingualText
         XCTAssertEqual(disclosure, ReleaseDisclosures.bilingualText)
         XCTAssertTrue(about.hasPrefix("Version 0.1.0"))
-        let englishURL = "https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac"
+        let notarizationURL = "https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution"
         for (name, text) in [("README", readme), ("notes", notes), ("about", about), ("first-run", disclosure)] {
             XCTAssertTrue(text.contains("state.json"), name)
             XCTAssertTrue(text.contains("activity.sqlite"), name)
             XCTAssertTrue(text.contains("physically visible public output") || text.contains("Bound Display is physically visible public output"), name)
             XCTAssertTrue(text.contains("物理可见的公开输出"), name)
-            XCTAssertTrue(text.contains("Open Anyway") || text.contains("first open"), name)
-            XCTAssertTrue(text.contains("仍要打开") || text.contains("首次打开"), name)
-            XCTAssertTrue(text.contains(englishURL), name)
+            XCTAssertTrue(text.contains("normal first open") || text.contains("one normal first open") || text.contains("普通首次打开") || text.contains("first open"), name)
+            XCTAssertTrue(text.contains("普通首次打开") || text.contains("首次打开"), name)
+            XCTAssertTrue(text.contains(notarizationURL), name)
             XCTAssertTrue(text.contains("SHA256SUMS"), name)
             XCTAssertTrue(text.contains("/Applications"), name)
             XCTAssertTrue(text.contains("Trash") || text.contains("Reset UsageInk Data"), name)
@@ -242,21 +242,108 @@ final class ReleaseCandidateTests: XCTestCase {
             XCTAssertTrue(text.contains("输出 token 除以经过秒数"), name)
             XCTAssertTrue(text.contains("sum(cachedInput) / sum(input)"), name)
             XCTAssertTrue(text.contains("UC8176"), name)
-            XCTAssertTrue(text.contains("unsigned") && text.contains("not notarized") || text.contains("unsigned and not notarized"), name)
-            XCTAssertTrue(text.contains("未签名") && text.contains("未公证"), name)
+            XCTAssertTrue(text.contains("Developer ID"), name)
+            XCTAssertTrue(text.contains("notarized") || text.contains("notarization"), name)
+            XCTAssertTrue(text.contains("staple") || text.contains("stapled"), name)
+            XCTAssertTrue(text.contains("codesign"), name)
+            XCTAssertTrue(text.contains("spctl"), name)
+            XCTAssertTrue(text.contains("stapler"), name)
+            XCTAssertTrue(text.contains("公证"), name)
+            XCTAssertTrue(text.contains("local non-release") || text.contains("Local non-release"), name)
+            XCTAssertTrue(text.contains("本地非发布"), name)
             XCTAssertTrue(text.contains("do not grant Full Disk Access") || text.contains("Do not grant Full Disk Access"), name)
             XCTAssertTrue(text.contains("不要授予完全磁盘访问权限"), name)
-            XCTAssertTrue(text.contains("does not claim Release Ready") || text.contains("不宣称 Release Ready"), name)
+            XCTAssertTrue(text.contains("does not claim Release Ready") || text.contains("不宣称 Release Ready") || text.contains("不宣称已签名"), name)
+            XCTAssertFalse(text.contains("The app is unsigned and not notarized"), name)
+            XCTAssertFalse(text.contains("该应用未签名且未公证"), name)
+            XCTAssertFalse(text.contains("GitHub assets are unsigned"), name)
+            XCTAssertFalse(text.contains("GitHub 资源未签名"), name)
+            XCTAssertFalse(text.contains("Open Anyway"), name)
+            XCTAssertFalse(text.contains("仍要打开"), name)
             XCTAssertFalse(text.contains("xattr"), name)
             XCTAssertFalse(text.contains("spctl --master-disable"), name)
             XCTAssertFalse(text.contains("csrutil"), name)
             XCTAssertFalse(text.contains("Right-click"), name)
             XCTAssertFalse(text.contains("右键"), name)
-                    }
+        }
         XCTAssertTrue(readme.contains("normal first open") || readme.contains("one normal first open"))
         XCTAssertTrue(readme.contains("普通首次打开"))
         XCTAssertTrue(readme.contains("English"))
         XCTAssertTrue(readme.contains("中文"))
+        XCTAssertTrue(readme.contains("does not claim the current candidate is signed"))
+        XCTAssertTrue(readme.contains("当前候选不宣称已签名"))
+        XCTAssertFalse(readme.contains("0.1.0-rc.2 is signed"))
+        XCTAssertFalse(readme.contains("rc.2 已签名"))
+    }
+
+    func testOfficialDistributionContractIsSignedNotarizedAndGated() throws {
+        let spec = try read("docs/specs/usageink-v1.md")
+        let adr = try read("docs/adr/0003-verification-installation-and-release-gates.md")
+        let checklist = try read("docs/release-acceptance/CHECKLIST.md")
+        let evidence = try read("docs/release-evidence/TEMPLATE.md")
+        let physical = try read("docs/release-evidence/PHYSICAL-SCRIPT.md")
+        let matrix = try read("docs/release-compatibility/MATRIX.md")
+        let notes = try read("docs/release-notes/TEMPLATE.md")
+        let disclosure = ReleaseDisclosures.bilingualText
+
+        for (name, text) in [
+            ("spec", spec),
+            ("adr", adr),
+            ("checklist", checklist),
+            ("evidence", evidence),
+            ("physical", physical),
+            ("matrix", matrix),
+            ("notes", notes),
+            ("disclosure", disclosure),
+        ] {
+            XCTAssertTrue(text.contains("Developer ID"), name)
+            XCTAssertTrue(
+                text.contains("notarized") || text.contains("notarization") || text.contains("Notarizing"),
+                name
+            )
+            XCTAssertTrue(text.contains("staple") || text.contains("stapled") || text.contains("Stapling"), name)
+            XCTAssertFalse(text.contains("/Users/"), name)
+            XCTAssertFalse(text.contains("paaatrickfu@gmail.com"), name)
+            XCTAssertFalse(text.contains("github_pat_"), name)
+            XCTAssertFalse(text.contains("NOTARIZATION_PASSWORD"), name)
+        }
+
+        XCTAssertTrue(spec.contains("Official GitHub Release signing, Apple notarization, and stapling are in scope"))
+        XCTAssertTrue(spec.contains("App Store distribution"))
+        XCTAssertFalse(spec.contains("signed/notarized/App Store distribution"))
+        XCTAssertTrue(spec.contains("Hardened Runtime"))
+        XCTAssertTrue(spec.contains("local non-release builds are not official distribution"))
+        XCTAssertTrue(spec.contains("missing Developer ID signature, Apple notarization, or staple"))
+        XCTAssertFalse(spec.contains("missing bilingual official unsigned path"))
+
+        XCTAssertTrue(adr.contains("Signed installation and removal"))
+        XCTAssertFalse(adr.contains("does not promise a signed/notarized distribution"))
+        XCTAssertTrue(adr.contains("MUST NOT be presented as the official GitHub Release path"))
+        XCTAssertTrue(adr.contains("MUST record Developer ID signing, Apple notarization, and stapling as pass"))
+        XCTAssertFalse(adr.contains("explicitly state no Developer ID signing and no notarization"))
+        XCTAssertTrue(adr.contains("failed `codesign`/`spctl`/`stapler` assessment") || adr.contains("failed `codesign`"))
+
+        XCTAssertFalse(checklist.contains("signing/notarization (out of scope)"))
+        XCTAssertTrue(checklist.contains("Developer ID signing, Apple notarization, and stapling"))
+        XCTAssertTrue(checklist.contains("this tree does not claim current assets are signed"))
+        XCTAssertTrue(checklist.contains("AC6"))
+        XCTAssertTrue(checklist.contains("BLOCKED"))
+
+        XCTAssertTrue(evidence.contains("Developer ID signing: required pass"))
+        XCTAssertTrue(evidence.contains("Apple notarization: required pass"))
+        XCTAssertTrue(evidence.contains("Stapling: required pass"))
+        XCTAssertFalse(evidence.contains("No Developer ID signing"))
+        XCTAssertFalse(evidence.contains("No notarization"))
+
+        XCTAssertTrue(physical.contains("Developer ID signed, Apple notarized, and stapled"))
+        XCTAssertFalse(physical.contains("Open Anyway"))
+        XCTAssertTrue(matrix.contains("Developer ID signed, notarized, stapled"))
+        XCTAssertFalse(matrix.contains("Open Anyway"))
+
+        XCTAssertFalse(notes.contains("Unsigned Universal GitHub assets"))
+        XCTAssertFalse(notes.contains("The app is unsigned and not notarized"))
+        XCTAssertTrue(disclosure.contains("Official GitHub Release assets are Developer ID signed"))
+        XCTAssertTrue(disclosure.contains("Local non-release builds"))
     }
 
     func testScriptsKeepAdHocSigningAndThreeJobCap() throws {

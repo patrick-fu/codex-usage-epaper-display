@@ -6,7 +6,7 @@ Fill a copy for the exact annotated `0.1.0-rc.N` tag and commit. Do not commit a
 Status values:
 
 - `PREPARED`: artifacts, scripts, or synthetic automation exist; they are not substitute evidence for a required human/hardware/GitHub gate.
-- `BLOCKED`: the gate still requires an operator, physical hardware, a real signed-in Codex installation, a real Mac row, signing/notarization (out of scope), or a published immutable GitHub Release.
+- `BLOCKED`: the gate still requires an operator, physical hardware, a real signed-in Codex installation, a real Mac row, Developer ID signing/Apple notarization/stapling evidence, or a published immutable GitHub Release.
 - `unverified`: the cell has not been run for this RC.
 - `pass` / `fail`: only a fresh run for this RC tag/commit may use these values. Do not copy older results.
 
@@ -21,8 +21,9 @@ These may be executed without physical EPD hardware. Fresh RC evidence is still 
 | Synthetic CI suites (app-server, local-ingestion, rendering, ble-encoding, state-machine, privacy, package) | agent | PREPARED | `scripts/ci.sh`; fixture v1; no network, real Codex, Codex home, or BLE |
 | Golden 15,000-byte planes, polarity, order, RLE/chunks | agent | PREPARED | synthetic tests only |
 | Universal lipo for every bundled Mach-O | agent | PREPARED | `scripts/verify-universal-app.sh` and `scripts/package-release.sh` |
-| Versioned app ZIP + SHA256SUMS | agent | PREPARED | package script; unsigned, not notarized |
-| Bilingual README / first-run / About / release notes | agent | PREPARED | documents present; Gatekeeper result remains BLOCKED |
+| Versioned app ZIP + SHA256SUMS | agent | PREPARED | package script exists; local/CI output is not official signed evidence |
+| Developer ID signing, Apple notarization, and stapling | operator | BLOCKED | required for official GitHub Release; this tree does not claim current assets are signed |
+| Bilingual README / first-run / About / release notes | agent | PREPARED | official path is signed/notarized normal first open; live asset result remains BLOCKED |
 | Bounded draft evidence manifest | agent | PREPARED | `scripts/render-evidence-manifest.sh` |
 | Evidence privacy scan | agent | PREPARED | `scripts/privacy-scan-evidence.sh` |
 | Real Codex smoke runner | agent | PREPARED | `scripts/run-real-codex-smoke.sh`; a passing fake run is not real smoke |
@@ -112,9 +113,24 @@ Synthetic `authRequired` does not replace this smoke. A `source: fake` runner re
 
 Do not create tags, publish a GitHub Release, or close Issue #25 from this preparation.
 
+### AC6 Developer ID signing, notarization, and stapling
+
+Official GitHub Release assets MUST be Developer ID signed, Apple notarized, and stapled. Local/CI unsigned package output is not this evidence. Do not claim the current candidate is already signed.
+
+| Step | Status | Result |
+| --- | --- | --- |
+| Developer ID Application signature on the Universal app | BLOCKED | unverified |
+| Apple notarization accepted | BLOCKED | unverified |
+| Notarization ticket stapled | BLOCKED | unverified |
+| `codesign --verify --deep --strict` pass | BLOCKED | unverified |
+| `spctl --assess --type execute` accepted/notarized | BLOCKED | unverified |
+| `stapler validate` pass | BLOCKED | unverified |
+| Normal first open of official assets without Open Anyway | BLOCKED | unverified |
+| Evidence records status only; no certificate subject, Team ID, keychain path, or credential | PREPARED | template bound |
+
 ## Non-waivable blockers
 
-Any required CI/privacy failure; wrong plane length/polarity/order/bit order/golden; unconfirmed wakeup write; `0x92`, `0x99`, device wipe, or Codex home mutation; failed physical inspection/recovery/timeout comparison; failed real Codex smoke; missing required compatibility row; missing bilingual official unsigned path; missing universal asset/checksum; raw transfer failure; advertised-RLE transfer failure.
+Any required CI/privacy failure; wrong plane length/polarity/order/bit order/golden; unconfirmed wakeup write; `0x92`, `0x99`, device wipe, or Codex home mutation; failed physical inspection/recovery/timeout comparison; failed real Codex smoke; missing required compatibility row; missing bilingual official signed/notarized path; missing Developer ID signature, Apple notarization, or staple; failed `codesign`/`spctl`/`stapler` assessment; failed ordinary first open of official assets; missing universal asset/checksum; raw transfer failure; advertised-RLE transfer failure.
 
 ## Operator intervention
 
