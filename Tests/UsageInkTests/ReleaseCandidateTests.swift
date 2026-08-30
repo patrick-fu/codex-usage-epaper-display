@@ -327,11 +327,26 @@ final class ReleaseCandidateTests: XCTestCase {
         XCTAssertTrue(checklist.contains("Developer ID signing, Apple notarization, and stapling"))
         XCTAssertTrue(checklist.contains("this tree does not claim current assets are signed"))
         XCTAssertTrue(checklist.contains("AC6"))
+        XCTAssertTrue(checklist.contains("waiting on AC1–AC6"))
+        XCTAssertFalse(checklist.contains("waiting on AC1–AC4"))
+        XCTAssertTrue(checklist.contains("unsigned local/CI package is not this evidence"))
+        XCTAssertTrue(checklist.contains("Open Anyway are not this gate"))
+        XCTAssertTrue(checklist.contains("certificate subject, Team ID, keychain path, notarization credential"))
         XCTAssertTrue(checklist.contains("BLOCKED"))
+
+        XCTAssertTrue(spec.contains("build Developer ID signed, Apple notarized, and stapled assets once"))
+        XCTAssertTrue(spec.contains("Unsigned local/CI package output and Privacy & Security Open Anyway are not this evidence"))
+        XCTAssertTrue(spec.contains("certificate subject, Team ID, keychain path, notarization credential"))
+
+        XCTAssertTrue(adr.contains("build Developer ID signed, Apple notarized, and stapled assets once from that tag"))
+        XCTAssertTrue(adr.contains("unsigned local/CI package output is not this evidence"))
+        XCTAssertTrue(adr.contains("certificate subject, Team ID, keychain path, Apple ID, notarization credential"))
+        XCTAssertTrue(adr.contains("unsigned local/CI package output and Privacy & Security Open Anyway are not this gate"))
 
         XCTAssertTrue(evidence.contains("Developer ID signing: required pass"))
         XCTAssertTrue(evidence.contains("Apple notarization: required pass"))
         XCTAssertTrue(evidence.contains("Stapling: required pass"))
+        XCTAssertTrue(evidence.contains("certificate subject, Team ID, keychain path, notarization credential"))
         XCTAssertFalse(evidence.contains("No Developer ID signing"))
         XCTAssertFalse(evidence.contains("No notarization"))
 
@@ -647,6 +662,8 @@ final class ReleaseCandidateTests: XCTestCase {
             "0.1.0",
             "immutable",
             "Do not create tags",
+            "waiting on AC1–AC6",
+            "unsigned local/CI package is not this evidence",
         ] {
             XCTAssertTrue(checklist.contains(needle), needle)
         }
@@ -704,6 +721,13 @@ final class ReleaseCandidateTests: XCTestCase {
         XCTAssertTrue(result.output.contains("physical_tuple: BLOCKED"), result.output)
         XCTAssertTrue(result.output.contains("real_signed_in_codex_smoke: BLOCKED"), result.output)
         XCTAssertTrue(result.output.contains("github_immutable_release: BLOCKED"), result.output)
+        XCTAssertTrue(result.output.contains("signed_notarized_stapled: BLOCKED"), result.output)
+        XCTAssertTrue(result.output.contains("ordinary_first_open: BLOCKED"), result.output)
+        XCTAssertFalse(result.output.contains("gatekeeper_open_anyway"), result.output)
+        let statusScript = try read("scripts/acceptance-status.sh")
+        XCTAssertTrue(statusScript.contains("signed_notarized_stapled: BLOCKED"))
+        XCTAssertTrue(statusScript.contains("ordinary_first_open: BLOCKED"))
+        XCTAssertFalse(statusScript.contains("gatekeeper_open_anyway"))
         XCTAssertTrue(result.output.contains("automation_synthetic_ci: PREPARED"), result.output)
         XCTAssertFalse(result.output.contains("Release Ready: yes"), result.output)
         XCTAssertFalse(result.output.contains("/Users/"), result.output)
@@ -813,6 +837,62 @@ final class ReleaseCandidateTests: XCTestCase {
         XCTAssertFalse(leaked.output.contains("/Users/nobody"), leaked.output)
         XCTAssertFalse(leaked.output.contains("Bearer secret"), leaked.output)
         XCTAssertFalse(leaked.output.contains(dirty.path), leaked.output)
+        XCTAssertFalse(leaked.output.contains(NSHomeDirectory()), leaked.output)
+    }
+
+    func testPrivacyScanRejectsSigningSecretsAndAllowsProhibitionLanguage() throws {
+        let scan = root.appendingPathComponent("scripts/privacy-scan-evidence.sh").path
+        let base = uniqueTemp()
+        try """
+        MUST NOT record certificate subject, Team ID, keychain path, Apple ID, or notarization credentials.
+        不得记录 certificate subject、Team ID、keychain path 或 notarization credential
+        Record status only; no certificate subject, Team ID, keychain path, Apple ID, or notarization credential
+        """.write(to: base.appendingPathComponent("prohibition.md"), atomically: true, encoding: .utf8)
+        let allowed = try run(scan, [base.appendingPathComponent("prohibition.md").path])
+        XCTAssertEqual(allowed.status, 0, allowed.output)
+        XCTAssertTrue(allowed.output.contains("privacy-scan: pass"), allowed.output)
+        XCTAssertTrue(allowed.output.contains("Release Ready: no"), allowed.output)
+
+        try "Authority=Developer ID Application: Example Developer (ABCD123456)\n".write(
+            to: base.appendingPathComponent("cert.md"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "TeamIdentifier=ABCD123456\n".write(
+            to: base.appendingPathComponent("team.md"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "--keychain /Library/Keychains/login.keychain-db\n".write(
+            to: base.appendingPathComponent("keychain.md"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try """
+        --apple-id operator@example.com --password aaaa-bbbb-cccc-dddd
+        NOTARIZATION_PASSWORD=s3cret
+        """.write(to: base.appendingPathComponent("notary.md"), atomically: true, encoding: .utf8)
+
+        let leaked = try run(scan, [base.path])
+        XCTAssertNotEqual(leaked.status, 0, leaked.output)
+        XCTAssertTrue(leaked.output.contains("privacy-scan: fail"), leaked.output)
+        XCTAssertTrue(leaked.output.contains("blocked: certificate-subject"), leaked.output)
+        XCTAssertTrue(leaked.output.contains("blocked: team-id"), leaked.output)
+        XCTAssertTrue(leaked.output.contains("blocked: keychain"), leaked.output)
+        XCTAssertTrue(leaked.output.contains("blocked: notary-credential"), leaked.output)
+        XCTAssertTrue(leaked.output.contains("cert.md"), leaked.output)
+        XCTAssertTrue(leaked.output.contains("team.md"), leaked.output)
+        XCTAssertTrue(leaked.output.contains("keychain.md"), leaked.output)
+        XCTAssertTrue(leaked.output.contains("notary.md"), leaked.output)
+        XCTAssertTrue(leaked.output.contains("Release Ready: no"), leaked.output)
+        XCTAssertFalse(leaked.output.contains("Example Developer"), leaked.output)
+        XCTAssertFalse(leaked.output.contains("ABCD123456"), leaked.output)
+        XCTAssertFalse(leaked.output.contains("login.keychain-db"), leaked.output)
+        XCTAssertFalse(leaked.output.contains("/Library/Keychains"), leaked.output)
+        XCTAssertFalse(leaked.output.contains("operator@example.com"), leaked.output)
+        XCTAssertFalse(leaked.output.contains("aaaa-bbbb-cccc-dddd"), leaked.output)
+        XCTAssertFalse(leaked.output.contains("s3cret"), leaked.output)
+        XCTAssertFalse(leaked.output.contains(base.path), leaked.output)
         XCTAssertFalse(leaked.output.contains(NSHomeDirectory()), leaked.output)
     }
 

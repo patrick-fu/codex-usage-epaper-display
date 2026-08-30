@@ -1,7 +1,8 @@
 #!/bin/sh
 # Privacy scan for bounded release evidence. Reports only pass/fail plus
-# classification and relative identifiers. Never prints secret content or
-# absolute paths. Does not claim Release Ready.
+# classification and relative identifiers. Never prints secret content,
+# absolute paths, certificate subject, Team ID, keychain path, or
+# notarization credential values. Does not claim Release Ready.
 set -eu
 root="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
 helper="$root/scripts/privacy-scan-evidence.py"

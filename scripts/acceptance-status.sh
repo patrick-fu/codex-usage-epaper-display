@@ -64,7 +64,8 @@ compat_intel_x86_64: BLOCKED
 compat_macos_14: BLOCKED
 physical_bind_refresh: BLOCKED
 real_signed_in_codex_smoke: BLOCKED
-gatekeeper_open_anyway: BLOCKED
+signed_notarized_stapled: BLOCKED
+ordinary_first_open: BLOCKED
 annotated_rc_tag: BLOCKED
 final_0.1.0_tag: BLOCKED
 github_immutable_release: BLOCKED

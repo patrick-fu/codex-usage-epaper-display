@@ -29,6 +29,10 @@ KINDS = (
     "token",
     "cookie",
     "uuid",
+    "certificate-subject",
+    "team-id",
+    "keychain",
+    "notary-credential",
 )
 
 PATH_RES = [
@@ -58,6 +62,32 @@ COOKIE_RES = [
 UUID_RE = re.compile(
     r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
 )
+CERT_SUBJECT_RES = [
+    re.compile(r"Developer ID Application:\s+\S"),
+    re.compile(r"Authority=Developer ID Application:"),
+    re.compile(r"\bCN=Developer ID Application:"),
+    re.compile(r"certificate subject\s*[=:]\s+\S", re.I),
+]
+TEAM_ID_RES = [
+    re.compile(r"\bTeamIdentifier\s*[=:]\s*[A-Z0-9]{10}\b"),
+    re.compile(r"\bTeam(?:\s+ID|ID)\s*[=:]\s*[A-Z0-9]{10}\b"),
+    re.compile(r"Developer ID Application:[^\n]*\([A-Z0-9]{10}\)"),
+    re.compile(r"--team(?:-id)?\s+[A-Z0-9]{10}\b", re.I),
+]
+KEYCHAIN_RES = [
+    re.compile(r"Library/Keychains/"),
+    re.compile(r"(?i)\.keychain(?:-db)?\b"),
+    re.compile(r"(?<![\w-])--keychain(?!-profile)\s+\S"),
+    re.compile(r"keychain path\s*[=:]\s+\S", re.I),
+]
+NOTARY_RES = [
+    re.compile(r"--apple-id\s+\S", re.I),
+    re.compile(r"--password\s+\S", re.I),
+    re.compile(r"NOTARIZATION_PASSWORD\s*[=:]\s*\S"),
+    re.compile(r"USAGEINK_NOTARY_(?:PASSWORD|KEY|ISSUER)\s*[=:]\s*\S"),
+    re.compile(r"AuthKey_[A-Za-z0-9]+\.p8"),
+    re.compile(r"notarization credential[s]?\s*[=:]\s+\S", re.I),
+]
 
 
 class Scan:
@@ -77,6 +107,10 @@ class Scan:
             or any(p.search(text) for p in PATH_RES)
             or any(p.search(text) for p in TOKEN_RES)
             or UUID_RE.search(text)
+            or any(p.search(text) for p in CERT_SUBJECT_RES)
+            or any(p.search(text) for p in TEAM_ID_RES)
+            or any(p.search(text) for p in KEYCHAIN_RES)
+            or any(p.search(text) for p in NOTARY_RES)
             or text.startswith("/")
         ):
             self.redacted += 1
@@ -166,6 +200,14 @@ def classify_text(text: str) -> set[str]:
             kinds.add("cookie")
         if UUID_RE.search(item):
             kinds.add("uuid")
+        if any(p.search(item) for p in CERT_SUBJECT_RES):
+            kinds.add("certificate-subject")
+        if any(p.search(item) for p in TEAM_ID_RES):
+            kinds.add("team-id")
+        if any(p.search(item) for p in KEYCHAIN_RES):
+            kinds.add("keychain")
+        if any(p.search(item) for p in NOTARY_RES):
+            kinds.add("notary-credential")
     return kinds
 
 

@@ -75,4 +75,4 @@ Bounded fields only. Mark human/hardware/GitHub gates `PREPARED` or `BLOCKED` un
 - Final 0.1.0 tag and immutable GitHub Release: BLOCKED
 - Release Ready: no
 
-Forbidden: account identity, local path, machine name, raw BLE payload, raw app-server payload/error, log body, real displayed value, real screen data, source locator, secret, operator identity, or photo.
+Forbidden: account identity, local path, machine name, certificate subject, Team ID, keychain path, notarization credential, raw BLE payload, raw app-server payload/error, log body, real displayed value, real screen data, source locator, secret, operator identity, or photo.

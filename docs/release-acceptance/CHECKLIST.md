@@ -10,7 +10,7 @@ Status values:
 - `unverified`: the cell has not been run for this RC.
 - `pass` / `fail`: only a fresh run for this RC tag/commit may use these values. Do not copy older results.
 
-Forbidden in any filled copy: account identity, local path, machine name, raw BLE payload, raw app-server payload/error, log body, real displayed value, real screen data, source locator, secret, operator identity, or photo.
+Forbidden in any filled copy: account identity, local path, machine name, certificate subject, Team ID, keychain path, notarization credential, raw BLE payload, raw app-server payload/error, log body, real displayed value, real screen data, source locator, secret, operator identity, or photo.
 
 ## Automated gates (PREPARED)
 
@@ -98,11 +98,13 @@ Synthetic `authRequired` does not replace this smoke. A `source: fake` runner re
 
 ### AC5 Tag promotion and immutable release
 
+Official promotion assets MUST be Developer ID signed, Apple notarized, and stapled. Local/CI unsigned package output and Privacy & Security Open Anyway are not this gate.
+
 | Step | Status | Result |
 | --- | --- | --- |
 | Clean annotated `0.1.0-rc.N` at this commit | BLOCKED | not created by this preparation |
-| Build assets once from that tag | PREPARED | package script; no RC tag in this preparation |
-| Fresh gates for that RC | BLOCKED | waiting on AC1–AC4 |
+| Build signed/notarized/stapled assets once from that tag | PREPARED | signed packaging exists; unsigned local/CI package is not this evidence; no RC tag in this preparation |
+| Fresh gates for that RC | BLOCKED | waiting on AC1–AC6 |
 | Annotated `0.1.0` at the identical SHA with identical checksummed assets | BLOCKED | do not create |
 | Bounded manifest attached to draft and committed on default branch without retargeting tags | BLOCKED | template only |
 | GitHub immutable release enabled/used where supported | BLOCKED | `immutable_result` is this sub-gate only; it does not complete AC5 |
