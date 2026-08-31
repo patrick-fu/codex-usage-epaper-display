@@ -71,6 +71,9 @@ final class ShellLaunchTests: XCTestCase {
             "UsageInk", "File", "Edit", "View", "Display", "Window", "Help",
         ])
         let app = try XCTUnwrap(NSApp.mainMenu?.item(withTitle: "UsageInk")?.submenu)
+        let about = try XCTUnwrap(app.item(withTitle: "About UsageInk"))
+        XCTAssertEqual(about.action, NSSelectorFromString("showAbout"))
+        XCTAssertTrue(about.target === delegate)
         let settings = try XCTUnwrap(app.item(withTitle: "Settings…"))
         XCTAssertEqual(settings.action, NSSelectorFromString("showSettings"))
         XCTAssertTrue(settings.target === delegate)
@@ -159,6 +162,30 @@ final class ShellLaunchTests: XCTestCase {
         XCTAssertEqual(
             display.item(withTitle: "Display Style")?.submenu?.items.map(\.state),
             [.on, .off, .off]
+        )
+    }
+
+    func testAboutMenuReusesMainWindowWithoutPresentingASecondWindowOrAlert() throws {
+        let delegate = try AppLaunchSupport.bootstrapShell(includeLegacyStatusMenu: false)
+        let controller = delegate.mainWindowController!
+        var snapshot = Self.unboundLaunchSnapshot
+        finishOnboardingIfNeeded(controller, snapshot: &snapshot)
+        XCTAssertFalse(controller.isOnboardingActive)
+        let window = try XCTUnwrap(controller.hostedWindow)
+        window.performClose(nil)
+        let visiblePanelsBefore = NSApp.windows.filter { $0.isVisible && $0 is NSPanel }.count
+        let app = try XCTUnwrap(NSApp.mainMenu?.item(withTitle: "UsageInk")?.submenu)
+        let about = try XCTUnwrap(app.item(withTitle: "About UsageInk"))
+
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(about.action), to: about.target, from: about))
+
+        XCTAssertTrue(window.isVisible)
+        XCTAssertTrue(controller.hostedWindow === window)
+        XCTAssertEqual(controller.selectedSection, .about)
+        XCTAssertNotNil(controller.view(withIdentifier: "about.card.product"))
+        XCTAssertEqual(
+            NSApp.windows.filter { $0.isVisible && $0 is NSPanel }.count,
+            visiblePanelsBefore
         )
     }
 

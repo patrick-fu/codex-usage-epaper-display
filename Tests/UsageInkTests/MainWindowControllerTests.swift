@@ -157,6 +157,66 @@ final class MainWindowControllerTests: XCTestCase {
         XCTAssertEqual(controller.selectedSection, .diagnostics)
     }
 
+    func testDiagnosticsPageReceivesHiddenSnapshotsAndSubmitsTypedRuntimeIntent() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.displayDiagnostics = .intro(.unavailable(.notReady))
+        let controller = MainWindowController(snapshot: snapshot)
+        defer { controller.hostedWindow?.orderOut(nil) }
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+
+        XCTAssertEqual(controller.selectedSection, .overview)
+        snapshot.displayDiagnostics = .intro(.ready(sessionGeneration: 41))
+        controller.apply(snapshot)
+        XCTAssertEqual(controller.selectedSection, .overview)
+
+        controller.showDisplayDiagnostics()
+
+        XCTAssertEqual(controller.selectedSection, .diagnostics)
+        XCTAssertNotNil(controller.view(withIdentifier: "diagnostics.card.scope"))
+        XCTAssertNil(controller.view(withIdentifier: "section.message.diagnostics"))
+        let primary = try XCTUnwrap(
+            controller.view(withIdentifier: "diagnostics.action.primary") as? NSButton
+        )
+        XCTAssertTrue(primary.isEnabled, "hidden snapshots must be applied before navigation")
+        XCTAssertEqual(primary.accessibilityIdentifier(), "diagnostics.action.primary")
+        XCTAssertFalse(primary.accessibilityHelp()?.isEmpty ?? true)
+
+        primary.performClick(nil)
+
+        XCTAssertEqual(box.commands, [.displayDiagnostics(.start)])
+    }
+
+    func testAboutUsesTheMainWindowPageAndDisclosureFocusesInsideThatPage() throws {
+        let controller = MainWindowController(snapshot: Self.unknownSnapshot)
+        let window = try XCTUnwrap(controller.hostedWindow)
+        defer { window.orderOut(nil) }
+        controller.showWindow(nil)
+
+        controller.showAbout()
+
+        XCTAssertEqual(controller.selectedSection, .about)
+        XCTAssertTrue(controller.hostedWindow === window)
+        XCTAssertNotNil(controller.view(withIdentifier: "about.card.product"))
+        XCTAssertNil(controller.view(withIdentifier: "section.message.about"))
+        let action = try XCTUnwrap(
+            controller.view(withIdentifier: "about.action.disclosure") as? NSButton
+        )
+        let disclosure = try XCTUnwrap(
+            controller.view(withIdentifier: "about.disclosure.privacy") as? NSTextField
+        )
+        XCTAssertEqual(action.accessibilityIdentifier(), "about.action.disclosure")
+
+        action.performClick(nil)
+
+        XCTAssertEqual(controller.selectedSection, .about)
+        XCTAssertTrue(
+            window.firstResponder === disclosure
+                || disclosure.currentEditor() === window.firstResponder
+                || disclosure.isAccessibilityFocused()
+        )
+    }
+
     func testRegularDisplayReadyStateShowsTrustedFactsPreviewAndLegalActions() throws {
         var snapshot = Self.unknownSnapshot
         snapshot.binding = .bound
@@ -836,6 +896,7 @@ final class MainWindowControllerTests: XCTestCase {
             let identifier = "section.\(section.rawValue).title"
             let expectedTitle: String
             switch section {
+            case .about: expectedTitle = "UsageInk"
             case .sources: expectedTitle = "账户与本机活动"
             case .settings: expectedTitle = "运行时与本地状态"
             default: expectedTitle = section.title
@@ -2342,6 +2403,8 @@ final class MainWindowControllerTests: XCTestCase {
         controller.showOverview()
         XCTAssertEqual(controller.selectedSection, .settings)
         controller.showDisplayDiagnostics()
+        XCTAssertEqual(controller.selectedSection, .settings)
+        controller.showAbout()
         XCTAssertEqual(controller.selectedSection, .settings)
         controller.selectSection(.overview)
         XCTAssertEqual(controller.selectedSection, .settings)

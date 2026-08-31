@@ -13,6 +13,7 @@ enum RuntimeCommand: Sendable, Equatable {
     case configureWakeupPin(WakeupPinWriteRequest)
     case rebuildLocalMetrics
     case resetUsageInkData
+    case displayDiagnostics(DisplayDiagnosticsIntent)
 }
 
 enum PreferenceMutationOperation: Sendable, Equatable {
@@ -56,6 +57,7 @@ struct RuntimeSnapshot: Sendable, Equatable {
     /// Ephemeral acknowledgement for an App-layer preference mutation. This is
     /// never persisted and is present only on the immediate post-command snapshot.
     var preferenceMutationReceipt: PreferenceMutationReceipt? = nil
+    var displayDiagnostics: DisplayDiagnosticsState = .intro(.unavailable(.notReady))
 }
 
 enum LaunchRuntimeIsolation {
@@ -71,7 +73,7 @@ enum LaunchRuntimeIsolation {
     }
 }
 
-final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
+final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate, DisplayDiagnosticsTransportDelegate {
     static let queueLabel = "com.patrickfu.UsageInk.runtime"
 
     private let queue: DispatchQueue
@@ -100,6 +102,14 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
     private var lastBLEClassification: BLEClassification?
     private var bluetoothBecameUnavailable = false
     private var compositionSession = DisplayCompositionSession()
+    private var diagnosticsCoordinator = DisplayDiagnosticsCoordinator()
+    private var diagnosticsDeferredRefresh = false
+    private var diagnosticsNeedsProductRestore = false
+    private var diagnosticsCancellationRecovery = false
+    private var diagnosticsRestoreDeferredForTeardown = false
+    private var diagnosticsTeardownReleaseScheduled = false
+
+    private static let diagnosticsPlanes = DisplayDiagnosticsChart.generate()
 
     var persistenceRoot: URL {
         store.root
@@ -162,11 +172,13 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
             self.codex = .live(queue: queue)
         }
         self.link.delegate = self
+        self.link.diagnosticsDelegate = self
     }
 
     func start() {
         queue.async { [self] in
             applyLoad(store.load())
+            resetDisplayDiagnostics(readiness: displayDiagnosticsReadiness)
             panelTrust = .invalid
             clearReadySession()
             lastBLEClassification = nil
@@ -228,7 +240,11 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
             bluetoothBecameUnavailable = true
             recoveryBudgetActive = false
             clearReadySession()
-            panelTrust = .invalid
+            if !displayDiagnosticsBlocksOrdinaryRefresh {
+                panelTrust = .invalid
+            }
+            finishFailedDiagnosticsCancellationRecoveryIfNeeded(deferRestore: true)
+            scheduleDiagnosticsRestoreAfterTeardownIfNeeded()
         case .poweredOn:
             let recoveredFromUnavailable = bluetoothBecameUnavailable
             if recoveredFromUnavailable, persistedBindingIdentifier != nil {
@@ -241,6 +257,7 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         case .unknown:
             break
         }
+        updateDisplayDiagnosticsReadiness()
         publish()
     }
 
@@ -248,11 +265,15 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         dispatchPrecondition(condition: .onQueue(queue))
         bleLink = state
         switch state {
-        case .disconnected, .unbound, .unavailable:
+        case .disconnected, .unbound:
             clearReadySession()
+        case .unavailable:
+            clearReadySession()
+            scheduleDiagnosticsRestoreAfterTeardownIfNeeded()
         case .unreachable:
             clearReadySession()
             recoveryBudgetActive = false
+            finishFailedDiagnosticsCancellationRecoveryIfNeeded()
         case .ready:
             recoveryBudgetActive = false
         case .scanning, .connecting, .discovering, .subscribing, .awaitingConfig, .initializing:
@@ -261,6 +282,7 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         if state == .ready {
             processRefreshRequest()
         }
+        updateDisplayDiagnosticsReadiness()
         publish()
     }
 
@@ -276,10 +298,13 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         switch classification {
         case .planeTimeout, .refreshTimeout, .mtuInvalid, .initTimeout,
              .disconnected, .callbackAmbiguous, .retryExhausted:
-            panelTrust = .invalid
+            if !displayDiagnosticsBlocksOrdinaryRefresh {
+                panelTrust = .invalid
+            }
         default:
             break
         }
+        updateDisplayDiagnosticsReadiness()
         publish()
     }
 
@@ -305,7 +330,9 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
             wakeupConsent = nil
             lastBLEClassification = nil
             bindCandidates = []
-            panelTrust = .invalid
+            if !displayDiagnosticsBlocksOrdinaryRefresh {
+                panelTrust = .invalid
+            }
             recoveryBudgetActive = false
             ignoreDisplayCallbacks = false
             link.confirmBoundIdentity(session.identifier)
@@ -324,6 +351,12 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
             rejectReadySession()
             applyLoad(store.load())
             storageClassification = .stateWriteFailed
+        }
+        updateDisplayDiagnosticsReadiness()
+        if diagnosticsCancellationRecovery {
+            diagnosticsCancellationRecovery = false
+            updateDisplayDiagnosticsReadiness()
+            releaseDiagnosticsDeferredRefresh()
         }
         publish()
     }
@@ -386,6 +419,7 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         } else {
             processRefreshRequest()
         }
+        updateDisplayDiagnosticsReadiness()
         publish()
     }
 
@@ -418,6 +452,7 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         } else {
             processRefreshRequest()
         }
+        updateDisplayDiagnosticsReadiness()
         publish()
     }
 
@@ -425,12 +460,15 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         dispatchPrecondition(condition: .onQueue(queue))
         transferActive = false
         clearReadySession()
-        panelTrust = .invalid
+        if !displayDiagnosticsBlocksOrdinaryRefresh {
+            panelTrust = .invalid
+        }
         if ignoreDisplayCallbacks || productState.boundDisplay == nil {
             binding = .unbound
             bleLink = .unbound
             automaticRefreshPending = false
             recoveryBudgetActive = false
+            updateDisplayDiagnosticsReadiness()
             publish()
             return
         }
@@ -443,7 +481,383 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
                 ensureRecovery()
             }
         }
+        updateDisplayDiagnosticsReadiness()
         publish()
+    }
+
+    func displayLinkDidFinishDiagnosticTransfer(_ result: DisplayDiagnosticTransferResult) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        let token = DisplayDiagnosticsRunToken(
+            runID: result.runID,
+            sessionGeneration: result.sessionGeneration
+        )
+        guard matchesActiveDiagnosticTransfer(stage: result.stage, token: token) else {
+            publish()
+            return
+        }
+        let event: DisplayDiagnosticsEvent
+        switch result.outcome {
+        case .completed(let encoding, let rleAdvertised):
+            guard encoding == result.stage.requiredEncoding else {
+                receiveDisplayDiagnostics(
+                    diagnosticTransportFailure(
+                        stage: result.stage,
+                        token: token,
+                        classification: .callbackAmbiguous
+                    )
+                )
+                publish()
+                return
+            }
+            switch result.stage {
+            case .raw:
+                guard readySession?.generation == result.sessionGeneration else {
+                    event = .rawTransportFailed(
+                        token: token,
+                        classification: .callbackAmbiguous
+                    )
+                    break
+                }
+                event = .rawTransportPassed(
+                    token: token,
+                    rleAvailability: rleAdvertised ? .required : .unsupported
+                )
+            case .rle:
+                event = .rleTransportPassed(token: token)
+            case .postRecoveryRaw:
+                event = .postRecoveryRawPassed(token: token)
+            }
+        case .failed(.transport(let classification)):
+            deferDiagnosticsRestoreForTeardownIfNeeded(classification)
+            event = diagnosticTransportFailure(
+                stage: result.stage,
+                token: token,
+                classification: classification
+            )
+        case .failed(.requiredRLEUnsupported):
+            event = diagnosticTransportFailure(
+                stage: result.stage,
+                token: token,
+                classification: .callbackAmbiguous
+            )
+        case .failed(.requiredRLENotBeneficial):
+            event = result.stage == .rle
+                ? .rleNotBeneficial(token: token)
+                : diagnosticTransportFailure(
+                    stage: result.stage,
+                    token: token,
+                    classification: .callbackAmbiguous
+                )
+        }
+        receiveDisplayDiagnostics(event)
+        publish()
+    }
+
+    func displayLinkDidFinishDiagnosticRecovery(_ result: DisplayDiagnosticRecoveryResult) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        let token = DisplayDiagnosticsRunToken(
+            runID: result.runID,
+            sessionGeneration: result.sessionGeneration
+        )
+        guard matchesActiveDiagnosticRecovery(token: token) else {
+            publish()
+            return
+        }
+        let event: DisplayDiagnosticsEvent
+        switch result.outcome {
+        case .ready(let newSessionGeneration):
+            event = .recoveryReady(
+                token: token,
+                newSessionGeneration: newSessionGeneration
+            )
+        case .failed(let classification):
+            deferDiagnosticsRestoreForTeardownIfNeeded(classification)
+            event = .recoveryFailed(token: token, classification: classification)
+        }
+        receiveDisplayDiagnostics(event)
+        publish()
+    }
+
+    private func handleDisplayDiagnostics(_ intent: DisplayDiagnosticsIntent) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        if intent == .start {
+            updateDisplayDiagnosticsReadiness()
+        }
+        let wasActive = displayDiagnosticsOwnsTransport
+        let actions = diagnosticsCoordinator.send(intent)
+        let enteredActiveState = displayDiagnosticsOwnsTransport
+        executeDisplayDiagnostics(actions)
+        if (wasActive || enteredActiveState),
+           !displayDiagnosticsOwnsTransport,
+           !diagnosticsCancellationRecovery {
+            releaseDiagnosticsDeferredRefresh()
+        } else if intent == .dismiss {
+            releaseDiagnosticsDeferredRefresh()
+        }
+    }
+
+    private func receiveDisplayDiagnostics(_ event: DisplayDiagnosticsEvent) {
+        let wasActive = displayDiagnosticsOwnsTransport
+        let actions = diagnosticsCoordinator.receive(event)
+        executeDisplayDiagnostics(actions)
+        if wasActive,
+           !displayDiagnosticsOwnsTransport,
+           !diagnosticsCancellationRecovery {
+            releaseDiagnosticsDeferredRefresh()
+        }
+    }
+
+    private func executeDisplayDiagnostics(_ actions: [DisplayDiagnosticsAction]) {
+        for action in actions {
+            switch action {
+            case .startRaw(let token):
+                startDiagnosticTransfer(stage: .raw, token: token)
+            case .startRLE(let token):
+                startDiagnosticTransfer(stage: .rle, token: token)
+            case .startRecovery(let token):
+                startDiagnosticRecovery(token)
+            case .startPostRecoveryRaw(let token):
+                startDiagnosticTransfer(stage: .postRecoveryRaw, token: token)
+            case .cancel:
+                cancelDisplayDiagnostics()
+            }
+        }
+    }
+
+    private func startDiagnosticTransfer(
+        stage: DisplayDiagnosticStage,
+        token: DisplayDiagnosticsRunToken
+    ) {
+        let result = link.transferDiagnosticFrame(
+            DisplayDiagnosticTransferRequest(
+                runID: token.runID,
+                stage: stage,
+                sessionGeneration: token.sessionGeneration,
+                blackPlane: Self.diagnosticsPlanes.blackPlane,
+                redPlane: Self.diagnosticsPlanes.redPlane
+            )
+        )
+        let rejection: DisplayDiagnosticsEvent?
+        switch result {
+        case .accepted:
+            rejection = nil
+            if stage == .raw {
+                panelTrust = .invalid
+                diagnosticsNeedsProductRestore = true
+            }
+        case .rleNotBeneficial where stage == .rle:
+            rejection = .rleNotBeneficial(token: token)
+        case .invalidCapacity:
+            rejection = diagnosticTransportFailure(
+                stage: stage,
+                token: token,
+                classification: .mtuInvalid
+            )
+        case .notReady:
+            rejection = diagnosticTransportFailure(
+                stage: stage,
+                token: token,
+                classification: lastBLEClassification ?? .disconnected
+            )
+        case .busy, .staleGeneration, .unsupportedRLE, .rleNotBeneficial, .invalidPlanes:
+            rejection = diagnosticTransportFailure(
+                stage: stage,
+                token: token,
+                classification: .callbackAmbiguous
+            )
+        }
+        if let rejection {
+            receiveDisplayDiagnostics(rejection)
+        }
+    }
+
+    private func startDiagnosticRecovery(_ token: DisplayDiagnosticsRunToken) {
+        let result = link.probeDiagnosticRecovery(
+            DisplayDiagnosticRecoveryRequest(
+                runID: token.runID,
+                sessionGeneration: token.sessionGeneration
+            )
+        )
+        let classification: BLEClassification?
+        switch result {
+        case .accepted:
+            classification = nil
+        case .notReady:
+            classification = lastBLEClassification ?? .disconnected
+        case .busy, .staleGeneration, .identityUnconfirmed:
+            classification = .callbackAmbiguous
+        }
+        if let classification {
+            receiveDisplayDiagnostics(
+                .recoveryFailed(token: token, classification: classification)
+            )
+        }
+    }
+
+    private func cancelDisplayDiagnostics() {
+        diagnosticsCancellationRecovery = true
+        link.cancelWork()
+        guard !sleeping, let identifier = persistedBindingIdentifier else {
+            diagnosticsCancellationRecovery = false
+            updateDisplayDiagnosticsReadiness()
+            releaseDiagnosticsDeferredRefresh()
+            return
+        }
+        recoveryBudgetActive = true
+        link.recover(identifier: identifier, resetBudget: true)
+    }
+
+    private func diagnosticTransportFailure(
+        stage: DisplayDiagnosticStage,
+        token: DisplayDiagnosticsRunToken,
+        classification: BLEClassification
+    ) -> DisplayDiagnosticsEvent {
+        switch stage {
+        case .raw:
+            return .rawTransportFailed(token: token, classification: classification)
+        case .rle:
+            return .rleTransportFailed(token: token, classification: classification)
+        case .postRecoveryRaw:
+            return .postRecoveryRawFailed(token: token, classification: classification)
+        }
+    }
+
+    private var displayDiagnosticsReadiness: DisplayDiagnosticsReadiness {
+        if sleeping {
+            return .unavailable(.sleeping)
+        }
+        guard persistedBindingIdentifier != nil else {
+            return .unavailable(.notBound)
+        }
+        if diagnosticsCancellationRecovery {
+            return .unavailable(.recoveringAfterCancellation)
+        }
+        if transferActive {
+            return .unavailable(.busy)
+        }
+        guard bleLink == .ready, let session = readySession else {
+            if (bleLink == .unavailable || bleLink == .unreachable),
+               let classification = lastBLEClassification {
+                return .unavailable(.ble(classification))
+            }
+            return .unavailable(.notReady)
+        }
+        return .ready(sessionGeneration: session.generation)
+    }
+
+    private var displayDiagnosticsOwnsTransport: Bool {
+        switch diagnosticsCoordinator.state {
+        case .rawRunning, .rawReview, .rleRunning, .rleReview, .recoveryRunning:
+            return true
+        case .intro, .pass, .fail:
+            return false
+        }
+    }
+
+    private var displayDiagnosticsBlocksOrdinaryRefresh: Bool {
+        displayDiagnosticsOwnsTransport
+            || diagnosticsCancellationRecovery
+            || diagnosticsRestoreDeferredForTeardown
+    }
+
+    private func updateDisplayDiagnosticsReadiness() {
+        _ = diagnosticsCoordinator.receive(
+            .readinessChanged(displayDiagnosticsReadiness)
+        )
+    }
+
+    private func resetDisplayDiagnostics(readiness: DisplayDiagnosticsReadiness) {
+        diagnosticsCoordinator = DisplayDiagnosticsCoordinator(readiness: readiness)
+        diagnosticsDeferredRefresh = false
+        diagnosticsNeedsProductRestore = false
+        diagnosticsCancellationRecovery = false
+        diagnosticsRestoreDeferredForTeardown = false
+        diagnosticsTeardownReleaseScheduled = false
+    }
+
+    private func releaseDiagnosticsDeferredRefresh() {
+        guard diagnosticsDeferredRefresh || diagnosticsNeedsProductRestore else {
+            return
+        }
+        let needsProductRestore = diagnosticsNeedsProductRestore
+        diagnosticsDeferredRefresh = false
+        diagnosticsNeedsProductRestore = false
+        manualRefreshPending = manualRefreshPending || queuedManualAfterTransfer
+        automaticRefreshPending = automaticRefreshPending || queuedAutomaticAfterTransfer
+        queuedManualAfterTransfer = false
+        queuedAutomaticAfterTransfer = false
+        if manualRefreshPending {
+            automaticRefreshPending = false
+        } else if needsProductRestore {
+            automaticRefreshPending = true
+        }
+        processRefreshRequest()
+    }
+
+    private func finishFailedDiagnosticsCancellationRecoveryIfNeeded(
+        deferRestore: Bool = false
+    ) {
+        guard diagnosticsCancellationRecovery else {
+            return
+        }
+        diagnosticsCancellationRecovery = false
+        if deferRestore {
+            diagnosticsRestoreDeferredForTeardown = true
+        }
+        updateDisplayDiagnosticsReadiness()
+        releaseDiagnosticsDeferredRefresh()
+    }
+
+    private func deferDiagnosticsRestoreForTeardownIfNeeded(
+        _ classification: BLEClassification
+    ) {
+        if classification == .bluetoothUnavailable
+            || classification == .bluetoothUnauthorized {
+            diagnosticsRestoreDeferredForTeardown = true
+        }
+    }
+
+    private func scheduleDiagnosticsRestoreAfterTeardownIfNeeded() {
+        guard diagnosticsRestoreDeferredForTeardown,
+              !diagnosticsTeardownReleaseScheduled else {
+            return
+        }
+        diagnosticsTeardownReleaseScheduled = true
+        queue.async { [weak self] in
+            guard let self, diagnosticsRestoreDeferredForTeardown else {
+                return
+            }
+            diagnosticsTeardownReleaseScheduled = false
+            diagnosticsRestoreDeferredForTeardown = false
+            updateDisplayDiagnosticsReadiness()
+            releaseDiagnosticsDeferredRefresh()
+            publish()
+        }
+    }
+
+    private func matchesActiveDiagnosticTransfer(
+        stage: DisplayDiagnosticStage,
+        token: DisplayDiagnosticsRunToken
+    ) -> Bool {
+        switch (stage, diagnosticsCoordinator.state) {
+        case (.raw, .rawRunning(let run)):
+            return run.token == token
+        case (.rle, .rleRunning(let run)):
+            return run.token == token
+        case (.postRecoveryRaw, .recoveryRunning(let run, phase: .postRecoveryRaw)):
+            return run.token == token
+        default:
+            return false
+        }
+    }
+
+    private func matchesActiveDiagnosticRecovery(
+        token: DisplayDiagnosticsRunToken
+    ) -> Bool {
+        guard case .recoveryRunning(let run, phase: .recovering) = diagnosticsCoordinator.state else {
+            return false
+        }
+        return run.token == token
     }
 
     private func handle(
@@ -496,6 +910,7 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
                 try activityStore.destroyDatabase()
                 try store.reset()
                 applyLoad(store.load())
+                resetDisplayDiagnostics(readiness: displayDiagnosticsReadiness)
                 localActivity = .unknown
                 accountObservation = .unknown
                 storageClassification = nil
@@ -521,6 +936,8 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
                 )
                 return (.reset, .failed)
             }
+        case .displayDiagnostics(let intent):
+            handleDisplayDiagnostics(intent)
         }
         return nil
     }
@@ -540,6 +957,7 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         recoveryBudgetActive = false
         persistCandidate(candidate)
         link.unbind()
+        resetDisplayDiagnostics(readiness: .unavailable(.notBound))
         DiagnosticsLog.emit(
             .unbind,
             canonicalState: .unbound,
@@ -549,6 +967,7 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
 
     private func rejectReadySession() {
         link.cancelWork()
+        resetDisplayDiagnostics(readiness: .unavailable(.notReady))
         binding = .unbound
         bleLink = .unbound
         clearReadySession()
@@ -717,7 +1136,8 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
                 || queuedManualAfterTransfer
                 || queuedAutomaticAfterTransfer,
             boundDisplayName: productState.boundDisplay?.displayName,
-            inFlightDisplayStyle: compositionSession.inFlightInput?.preferences.displayStyle
+            inFlightDisplayStyle: compositionSession.inFlightInput?.preferences.displayStyle,
+            displayDiagnostics: diagnosticsCoordinator.state
         )
     }
 
@@ -826,6 +1246,10 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
 
     private func processRefreshRequest(allowAutomaticPoll: Bool = true) {
         dispatchPrecondition(condition: .onQueue(queue))
+        if displayDiagnosticsBlocksOrdinaryRefresh {
+            diagnosticsDeferredRefresh = diagnosticsDeferredRefresh || hasRefreshRequest
+            return
+        }
         guard hasRefreshRequest, !transferActive, !sleeping else {
             return
         }
@@ -864,6 +1288,10 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
 
     private func startTransferIfNeeded() {
         dispatchPrecondition(condition: .onQueue(queue))
+        guard !displayDiagnosticsBlocksOrdinaryRefresh else {
+            diagnosticsDeferredRefresh = diagnosticsDeferredRefresh || hasRefreshRequest
+            return
+        }
         guard hasRefreshRequest, !transferActive else {
             return
         }
@@ -878,6 +1306,7 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
             redPlane: frame.redPlane,
             sessionGeneration: session.generation
         )
+        updateDisplayDiagnosticsReadiness()
         if !transferActive, persistedBindingIdentifier != nil {
             ensureRecovery(resetBudget: false)
         }
@@ -1288,6 +1717,7 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         compositionSession = DisplayCompositionSession()
         panelTrust = .invalid
         clearReadySession()
+        resetDisplayDiagnostics(readiness: .unavailable(.notReady))
     }
 
     private func refreshLocalActivity(forceScan: Bool) {
@@ -1349,6 +1779,7 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
     private func handleHostWillSleep() {
         dispatchPrecondition(condition: .onQueue(queue))
         sleeping = true
+        resetDisplayDiagnostics(readiness: .unavailable(.sleeping))
         clock.cancel(id: Self.pollTimerID)
         clock.cancel(id: Self.freshnessTimerID)
         codex.cancel()
@@ -1370,6 +1801,7 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         dispatchPrecondition(condition: .onQueue(queue))
         guard sleeping else { return }
         sleeping = false
+        updateDisplayDiagnosticsReadiness()
         automaticRefreshPending = automaticRefreshPending || persistedBindingIdentifier != nil
         let overdue = pollDeadline.map { $0 <= now() } ?? false
         pollAttempted = false

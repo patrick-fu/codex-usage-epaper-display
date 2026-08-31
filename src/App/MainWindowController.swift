@@ -105,6 +105,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var resetReturnPhase: OnboardingPhase?
     private var resetReturnSection: MainWindowSection?
     private let displayPage: DisplayPageController
+    private let diagnosticsPage = DiagnosticsPageController()
+    private let aboutPage = AboutPageController()
     private let contentStylePage = ContentStylePageController()
     private let sourcesPage: SourcesPageController
     private let preferencesCoordinator = PreferencesSaveCoordinator()
@@ -142,6 +144,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         displayPage.submit = { [weak self] command in self?.submit?(command) }
         displayPage.openBluetoothSettings = { [weak self] in self?.openBluetoothSettings?() }
         displayPage.showDiagnostics = { [weak self] in self?.selectSection(.diagnostics) }
+        diagnosticsPage.submitIntent = { [weak self] intent in
+            self?.submit?(.displayDiagnostics(intent))
+        }
         contentStylePage.submit = { [weak self] command in self?.submit?(command) }
         contentStylePage.requestPreferencesSave = { [weak self] preferences in
             self?.requestContentStyleSave(preferences)
@@ -284,6 +289,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     func apply(_ snapshot: RuntimeSnapshot) {
         self.snapshot = snapshot
+        diagnosticsPage.apply(snapshot.displayDiagnostics)
         let resolution = preferencesCoordinator.apply(snapshot)
         var completedExternalReset = false
         if resolution == .acknowledged(.reset) {
@@ -350,6 +356,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         selectSection(.diagnostics)
+    }
+
+    func showAbout() {
+        showWindow(nil)
+        guard onboardingPhase == .inactive else {
+            selectSection(sectionForCurrentOnboardingPhase())
+            return
+        }
+        selectSection(.about)
     }
 
     @discardableResult
@@ -623,7 +638,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .settings:
             return makeSettings()
         case .about:
-            return makePlaceholder(section, message: "UsageInk 将显示器用量整理为低功耗电子纸视图。")
+            return aboutPage.rootView
         case .display:
             return makeDisplay()
         case .contentStyle:
@@ -631,7 +646,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .sources:
             return sourcesPage.rootView
         case .diagnostics:
-            return makePlaceholder(section, message: "显示器诊断将在后续切片接入。")
+            return diagnosticsPage.rootView
         }
     }
 

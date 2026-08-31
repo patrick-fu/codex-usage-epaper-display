@@ -275,11 +275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showAbout() {
-        let alert = NSAlert()
-        alert.messageText = "UsageInk"
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
-        alert.informativeText = AboutCopy.bilingual(version: version)
-        alert.runModal()
+        mainWindowController.showAbout()
     }
 
     @objc private func showSettings() {

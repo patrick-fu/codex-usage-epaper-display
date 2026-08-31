@@ -8,8 +8,22 @@ private enum RadioWriteOperation {
     case retryInitialize
 }
 
+private struct DiagnosticTransferIdentity {
+    var runID: DisplayDiagnosticsRunID
+    var stage: DisplayDiagnosticStage
+    var sessionGeneration: UInt64
+}
+
+private enum TransferOwner {
+    case refresh
+    case diagnostics(DiagnosticTransferIdentity)
+}
+
 private struct TransferSession {
     var generation: UInt64
+    var owner: TransferOwner
+    var encodingPolicy: ImageEncodingPolicy
+    var encoding: ImageEncoding
     var black: Data
     var red: Data
     var chunks: [PlannedImageChunk]
@@ -22,6 +36,11 @@ private struct TransferSession {
     var observing: Bool
 }
 
+private struct DiagnosticRecoverySession {
+    var request: DisplayDiagnosticRecoveryRequest
+    var confirmedIdentifier: UUID
+}
+
 private struct InFlightWrite {
     var operationID: UInt64
     var operation: RadioWriteOperation
@@ -29,6 +48,7 @@ private struct InFlightWrite {
 
 final class ReadySessionCoordinator: DisplayLinkControlling, RadioTransportDelegate {
     weak var delegate: DisplayLinkDelegate?
+    weak var diagnosticsDelegate: DisplayDiagnosticsTransportDelegate?
     private let radio: RadioTransport
     private let clock: DisplayClock
     private var availability: RadioAvailability = .unknown
@@ -54,6 +74,7 @@ final class ReadySessionCoordinator: DisplayLinkControlling, RadioTransportDeleg
     private var recoveryAttemptsUsed = 0
     private var handlingFailure = false
     private var pendingRecovery: (identifier: UUID, resetBudget: Bool)?
+    private var diagnosticRecovery: DiagnosticRecoverySession?
 
     static let recoveryAttemptLimit = 5
     static let recoveryInitialDelay: TimeInterval = 2
@@ -151,7 +172,9 @@ final class ReadySessionCoordinator: DisplayLinkControlling, RadioTransportDeleg
     }
 
     func transferDisplayFrame(blackPlane: Data, redPlane: Data, sessionGeneration: UInt64) -> Bool {
-        guard link == .ready,
+        guard availability == .poweredOn,
+              !handlingFailure,
+              link == .ready,
               self.sessionGeneration == sessionGeneration,
               activeIdentifier != nil,
               transfer == nil else {
@@ -161,12 +184,99 @@ final class ReadySessionCoordinator: DisplayLinkControlling, RadioTransportDeleg
             fail(.mtuInvalid)
             return false
         }
-        return startImageTransfer(
+        let planning = startImageTransfer(
             blackPlane: blackPlane,
             redPlane: redPlane,
             sessionGeneration: sessionGeneration,
+            owner: .refresh,
+            encodingPolicy: .adaptive,
             retryUsed: false
         )
+        if case .success = planning {
+            return true
+        }
+        if case .failure(.invalidChunkCapacity) = planning {
+            fail(.mtuInvalid)
+        }
+        return false
+    }
+
+    func transferDiagnosticFrame(
+        _ request: DisplayDiagnosticTransferRequest
+    ) -> DisplayDiagnosticTransferStartResult {
+        guard availability == .poweredOn,
+              !handlingFailure,
+              link == .ready,
+              activeIdentifier != nil else {
+            return .notReady
+        }
+        guard sessionGeneration == request.sessionGeneration else {
+            return .staleGeneration
+        }
+        guard transfer == nil, diagnosticRecovery == nil else {
+            return .busy
+        }
+        guard request.blackPlane.count == PlaneEncoder.planeByteCount,
+              request.redPlane.count == PlaneEncoder.planeByteCount else {
+            return .invalidPlanes
+        }
+        if request.stage.requiredEncoding == .rle, !rleEnabled {
+            return .unsupportedRLE
+        }
+        guard firmwareMTU > 0 else {
+            return .notReady
+        }
+        let identity = DiagnosticTransferIdentity(
+            runID: request.runID,
+            stage: request.stage,
+            sessionGeneration: request.sessionGeneration
+        )
+        let planning = startImageTransfer(
+            blackPlane: request.blackPlane,
+            redPlane: request.redPlane,
+            sessionGeneration: request.sessionGeneration,
+            owner: .diagnostics(identity),
+            encodingPolicy: request.stage.encodingPolicy,
+            retryUsed: false
+        )
+        switch planning {
+        case .success:
+            return .accepted
+        case .failure(.invalidPlaneSize):
+            return .invalidPlanes
+        case .failure(.invalidChunkCapacity):
+            return .invalidCapacity
+        case .failure(.requiredRLEUnsupported):
+            return .unsupportedRLE
+        case .failure(.requiredRLENotBeneficial):
+            return .rleNotBeneficial
+        }
+    }
+
+    func probeDiagnosticRecovery(
+        _ request: DisplayDiagnosticRecoveryRequest
+    ) -> DisplayDiagnosticRecoveryStartResult {
+        guard availability == .poweredOn,
+              !handlingFailure,
+              link == .ready,
+              let identifier = activeIdentifier else {
+            return .notReady
+        }
+        guard sessionGeneration == request.sessionGeneration else {
+            return .staleGeneration
+        }
+        guard transfer == nil, diagnosticRecovery == nil, !recoveryActive else {
+            return .busy
+        }
+        guard confirmedIdentity == identifier else {
+            return .identityUnconfirmed
+        }
+        diagnosticRecovery = DiagnosticRecoverySession(
+            request: request,
+            confirmedIdentifier: identifier
+        )
+        startRecoveryBudget(identifier: identifier)
+        return .accepted
     }
 
     func noteHostWillSleep() {
@@ -175,6 +285,8 @@ final class ReadySessionCoordinator: DisplayLinkControlling, RadioTransportDeleg
     }
 
     func cancelWork() {
+        invalidateDiagnosticCallbacks()
+        abortRecoveryBudget()
         cancelTimers()
         radio.stopScan()
         if let activeIdentifier {
@@ -509,6 +621,7 @@ final class ReadySessionCoordinator: DisplayLinkControlling, RadioTransportDeleg
                 generation: sessionGeneration
             )
         )
+        completeDiagnosticRecoveryIfReady(identifier: identifier)
     }
 
     private func handleScanTimeout() {
@@ -553,6 +666,7 @@ final class ReadySessionCoordinator: DisplayLinkControlling, RadioTransportDeleg
             handlingFailure = false
             return
         }
+        failDiagnosticRecovery(classification)
         emitLink(idleLink())
         failTransfer(classification)
         resetSession()
@@ -568,6 +682,7 @@ final class ReadySessionCoordinator: DisplayLinkControlling, RadioTransportDeleg
     private func failLiveSession(classification: BLEClassification, linkState: BLELinkState) {
         handlingFailure = true
         failTransfer(classification)
+        failDiagnosticRecovery(classification)
         cancelTimers()
         radio.stopScan()
         if let activeIdentifier {
@@ -635,6 +750,7 @@ final class ReadySessionCoordinator: DisplayLinkControlling, RadioTransportDeleg
             recoveryExhausted = true
             classify(.retryExhausted)
             emitLink(.unreachable)
+            failDiagnosticRecovery(.retryExhausted)
             return
         }
         let delay = Self.recoveryRetryDelays[recoveryAttemptsUsed - 1]
@@ -765,17 +881,22 @@ final class ReadySessionCoordinator: DisplayLinkControlling, RadioTransportDeleg
             fail(.mtuInvalid)
             return true
         }
-        guard let planned = ImageTransferPlanner.plan(
+        let planning = ImageTransferPlanner.plan(
             black: work.black,
             red: work.red,
             rleAdvertised: rleEnabled,
-            chunkCapacity: capacity
-        ) else {
-            failTransfer(.unknown)
+            chunkCapacity: capacity,
+            policy: work.encodingPolicy
+        )
+        guard case let .success(planned) = planning else {
+            if case let .failure(failure) = planning {
+                failTransferPlanning(failure)
+            }
             emitLink(.ready)
             return true
         }
         work.chunks = planned.chunks
+        work.encoding = planned.encoding
         work.index = 0
         work.awaitingRetryHandshake = false
         transfer = work
@@ -797,25 +918,30 @@ final class ReadySessionCoordinator: DisplayLinkControlling, RadioTransportDeleg
         blackPlane: Data,
         redPlane: Data,
         sessionGeneration: UInt64,
+        owner: TransferOwner,
+        encodingPolicy: ImageEncodingPolicy,
         retryUsed: Bool
-    ) -> Bool {
+    ) -> ImageTransferPlanningResult {
         let identifier = activeIdentifier!
         let capacity = currentChunkCapacity(identifier: identifier)
         if capacity < 1 {
-            fail(.mtuInvalid)
-            return false
+            return .failure(.invalidChunkCapacity)
         }
-        guard let planned = ImageTransferPlanner.plan(
+        let planning = ImageTransferPlanner.plan(
             black: blackPlane,
             red: redPlane,
             rleAdvertised: rleEnabled,
-            chunkCapacity: capacity
-        ) else {
-            failTransfer(.unknown)
-            return false
+            chunkCapacity: capacity,
+            policy: encodingPolicy
+        )
+        guard case let .success(planned) = planning else {
+            return planning
         }
         transfer = TransferSession(
             generation: sessionGeneration,
+            owner: owner,
+            encodingPolicy: encodingPolicy,
+            encoding: planned.encoding,
             black: blackPlane,
             red: redPlane,
             chunks: planned.chunks,
@@ -829,7 +955,7 @@ final class ReadySessionCoordinator: DisplayLinkControlling, RadioTransportDeleg
         )
         startPlaneTimer()
         pumpTransfer()
-        return true
+        return planning
     }
 
     private func beginObservation() {
@@ -847,22 +973,123 @@ final class ReadySessionCoordinator: DisplayLinkControlling, RadioTransportDeleg
     }
 
     private func completeRefresh() {
-        guard transfer?.observing == true else {
+        guard let work = transfer, work.observing else {
             return
         }
         transfer = nil
-        delegate?.displayLinkDidCompleteRefresh()
+        switch work.owner {
+        case .refresh:
+            delegate?.displayLinkDidCompleteRefresh()
+        case .diagnostics(let identity):
+            diagnosticsDelegate?.displayLinkDidFinishDiagnosticTransfer(
+                diagnosticTransferResult(
+                    identity: identity,
+                    outcome: .completed(
+                        encoding: work.encoding,
+                        rleAdvertised: rleEnabled
+                    )
+                )
+            )
+        }
     }
 
     private func failTransfer(_ classification: BLEClassification) {
-        guard transfer != nil else {
+        guard let work = transfer else {
             return
         }
         transfer = nil
         clock.cancel(id: "plane")
         clock.cancel(id: "observation")
         classify(classification)
-        delegate?.displayLinkDidFailRefresh(classification)
+        switch work.owner {
+        case .refresh:
+            delegate?.displayLinkDidFailRefresh(classification)
+        case .diagnostics(let identity):
+            diagnosticsDelegate?.displayLinkDidFinishDiagnosticTransfer(
+                diagnosticTransferResult(
+                    identity: identity,
+                    outcome: .failed(.transport(classification))
+                )
+            )
+        }
+    }
+
+    private func failTransferPlanning(_ planningFailure: ImageTransferPlanningFailure) {
+        guard let work = transfer else {
+            return
+        }
+        transfer = nil
+        clock.cancel(id: "plane")
+        clock.cancel(id: "observation")
+        switch work.owner {
+        case .refresh:
+            let classification: BLEClassification = planningFailure == .invalidChunkCapacity ? .mtuInvalid : .unknown
+            classify(classification)
+            delegate?.displayLinkDidFailRefresh(classification)
+        case .diagnostics(let identity):
+            let failure: DisplayDiagnosticTransferFailure
+            switch planningFailure {
+            case .requiredRLEUnsupported:
+                failure = .requiredRLEUnsupported
+            case .requiredRLENotBeneficial:
+                failure = .requiredRLENotBeneficial
+            case .invalidPlaneSize, .invalidChunkCapacity:
+                failure = .transport(.unknown)
+            }
+            diagnosticsDelegate?.displayLinkDidFinishDiagnosticTransfer(
+                diagnosticTransferResult(identity: identity, outcome: .failed(failure))
+            )
+        }
+    }
+
+    private func diagnosticTransferResult(
+        identity: DiagnosticTransferIdentity,
+        outcome: DisplayDiagnosticTransferOutcome
+    ) -> DisplayDiagnosticTransferResult {
+        DisplayDiagnosticTransferResult(
+            runID: identity.runID,
+            stage: identity.stage,
+            sessionGeneration: identity.sessionGeneration,
+            outcome: outcome
+        )
+    }
+
+    private func completeDiagnosticRecoveryIfReady(identifier: UUID) {
+        guard let recovery = diagnosticRecovery,
+              recovery.confirmedIdentifier == identifier,
+              confirmedIdentity == identifier,
+              sessionGeneration > recovery.request.sessionGeneration else {
+            return
+        }
+        diagnosticRecovery = nil
+        diagnosticsDelegate?.displayLinkDidFinishDiagnosticRecovery(
+            DisplayDiagnosticRecoveryResult(
+                runID: recovery.request.runID,
+                sessionGeneration: recovery.request.sessionGeneration,
+                outcome: .ready(newSessionGeneration: sessionGeneration)
+            )
+        )
+    }
+
+    private func failDiagnosticRecovery(_ classification: BLEClassification) {
+        guard let recovery = diagnosticRecovery else {
+            return
+        }
+        diagnosticRecovery = nil
+        diagnosticsDelegate?.displayLinkDidFinishDiagnosticRecovery(
+            DisplayDiagnosticRecoveryResult(
+                runID: recovery.request.runID,
+                sessionGeneration: recovery.request.sessionGeneration,
+                outcome: .failed(classification)
+            )
+        )
+    }
+
+    private func invalidateDiagnosticCallbacks() {
+        if case .diagnostics = transfer?.owner {
+            transfer = nil
+        }
+        diagnosticRecovery = nil
     }
 
     private var hasInFlightSetConfig: Bool {

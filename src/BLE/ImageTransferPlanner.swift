@@ -5,10 +5,33 @@ enum ImageEncoding: Sendable, Equatable {
     case rle
 }
 
+enum ImageEncodingPolicy: Sendable, Equatable {
+    case adaptive
+    case rawRequired
+    case rleRequired
+}
+
 struct PlannedImageChunk: Sendable, Equatable {
     var packet: Data
     var withResponse: Bool
     var isRefresh: Bool
+}
+
+struct ImageTransferPlan: Sendable, Equatable {
+    var encoding: ImageEncoding
+    var chunks: [PlannedImageChunk]
+}
+
+enum ImageTransferPlanningFailure: Error, Sendable, Equatable {
+    case invalidPlaneSize
+    case invalidChunkCapacity
+    case requiredRLEUnsupported
+    case requiredRLENotBeneficial
+}
+
+enum ImageTransferPlanningResult: Sendable, Equatable {
+    case success(ImageTransferPlan)
+    case failure(ImageTransferPlanningFailure)
 }
 
 enum ImageTransferPlanner {
@@ -26,10 +49,31 @@ enum ImageTransferPlanner {
         rleAdvertised: Bool,
         chunkCapacity: Int
     ) -> (encoding: ImageEncoding, chunks: [PlannedImageChunk])? {
-        guard black.count == PlaneEncoder.planeByteCount,
-              red.count == PlaneEncoder.planeByteCount,
-              chunkCapacity >= 1 else {
+        guard case let .success(plan) = plan(
+            black: black,
+            red: red,
+            rleAdvertised: rleAdvertised,
+            chunkCapacity: chunkCapacity,
+            policy: .adaptive
+        ) else {
             return nil
+        }
+        return (plan.encoding, plan.chunks)
+    }
+
+    static func plan(
+        black: Data,
+        red: Data,
+        rleAdvertised: Bool,
+        chunkCapacity: Int,
+        policy: ImageEncodingPolicy
+    ) -> ImageTransferPlanningResult {
+        guard black.count == PlaneEncoder.planeByteCount,
+              red.count == PlaneEncoder.planeByteCount else {
+            return .failure(.invalidPlaneSize)
+        }
+        guard chunkCapacity >= 1 else {
+            return .failure(.invalidChunkCapacity)
         }
 
         let raw = packets(
@@ -37,17 +81,35 @@ enum ImageTransferPlanner {
             redChunks: splitRaw(red, chunkCapacity: chunkCapacity),
             rle: false
         )
-        if rleAdvertised, chunkCapacity >= 2 {
-            let rleBlack = PlaneRLE.encodeChunkConstrained(black, chunkCapacity: chunkCapacity)
-            let rleRed = PlaneRLE.encodeChunkConstrained(red, chunkCapacity: chunkCapacity)
-            if !rleBlack.isEmpty, !rleRed.isEmpty {
-                let rle = packets(blackChunks: rleBlack, redChunks: rleRed, rle: true)
-                if wireLength(rle) < wireLength(raw) {
-                    return (.rle, rle)
-                }
-            }
+
+        if policy == .rawRequired {
+            return .success(ImageTransferPlan(encoding: .raw, chunks: raw))
         }
-        return (.raw, raw)
+
+        guard rleAdvertised, chunkCapacity >= 2 else {
+            if policy == .rleRequired {
+                return .failure(.requiredRLEUnsupported)
+            }
+            return .success(ImageTransferPlan(encoding: .raw, chunks: raw))
+        }
+
+        let rleBlack = PlaneRLE.encodeChunkConstrained(black, chunkCapacity: chunkCapacity)
+        let rleRed = PlaneRLE.encodeChunkConstrained(red, chunkCapacity: chunkCapacity)
+        guard !rleBlack.isEmpty, !rleRed.isEmpty else {
+            if policy == .rleRequired {
+                return .failure(.requiredRLEUnsupported)
+            }
+            return .success(ImageTransferPlan(encoding: .raw, chunks: raw))
+        }
+
+        let rle = packets(blackChunks: rleBlack, redChunks: rleRed, rle: true)
+        if wireLength(rle) < wireLength(raw) {
+            return .success(ImageTransferPlan(encoding: .rle, chunks: rle))
+        }
+        if policy == .rleRequired {
+            return .failure(.requiredRLENotBeneficial)
+        }
+        return .success(ImageTransferPlan(encoding: .raw, chunks: raw))
     }
 
     static func wireLength(_ chunks: [PlannedImageChunk]) -> Int {
