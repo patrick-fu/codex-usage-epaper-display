@@ -41,6 +41,7 @@ state-machine	MenuSkeletonTests
 state-machine	MainWindowControllerTests
 state-machine	RuntimeOwnerTests
 state-machine	SettingsPanelTests
+state-machine	SourcesPageControllerTests
 state-machine	ShellLaunchTests
 privacy	DestructiveActionConfirmationTests
 privacy	InfoPlistContractTests

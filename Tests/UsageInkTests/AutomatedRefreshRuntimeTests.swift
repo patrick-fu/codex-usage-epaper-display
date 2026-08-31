@@ -42,6 +42,61 @@ final class AutomatedRefreshRuntimeTests: XCTestCase {
         waitUntil { counter.value == 3 }
     }
 
+    func testRefreshSourcesResetsCadenceAndDoesNotCatchUpAcrossTheOldDeadline() throws {
+        let clock = ManualDisplayClock(origin: Date(timeIntervalSince1970: 1_700_000_000))
+        let controller = AutomatedPollController()
+        let runtime = try makeRuntime(clock: clock, controller: controller)
+        runtime.start()
+        waitUntil { controller.starts == 1 }
+
+        clock.advance(14 * 60 + 59)
+        controller.pause()
+        runtime.submit(.refreshSources)
+        waitUntil { controller.starts == 2 }
+        XCTAssertEqual(clock.scheduledDelay(id: "runtime.poll"), 15 * 60)
+        clock.advance(2)
+        controller.completeNext(.success(AutomatedPollController.snapshot(percent: 13)))
+        settle()
+
+        XCTAssertEqual(controller.starts, 2)
+        XCTAssertEqual(controller.maximumConcurrent, 1)
+
+        clock.advance(14 * 60 + 58)
+        waitUntil { controller.starts == 3 }
+    }
+
+    func testBoundReadySourceOnlyPollDoesNotReportDisplayRefreshActive() throws {
+        let controller = AutomatedPollController()
+        let harness = try AutomatedRefreshHarness(controller: controller)
+        startAndAssumePanel(harness)
+        controller.pause()
+
+        harness.runtime.submit(.refreshSources)
+        waitUntil { controller.starts == 1 }
+
+        XCTAssertEqual(harness.box.snapshot?.binding, .bound)
+        XCTAssertEqual(harness.box.snapshot?.bleLink, .ready)
+        XCTAssertFalse(harness.box.snapshot?.isRefreshActive ?? true)
+        controller.completeNext(.success(AutomatedPollController.snapshot(percent: 13)))
+        waitUntil { harness.box.snapshot?.account.windows.first?.usedPercent == 13 }
+        XCTAssertFalse(harness.box.snapshot?.isRefreshActive ?? true)
+    }
+
+    func testScheduledAutomaticPollStillReportsDisplayRefreshActive() throws {
+        let controller = AutomatedPollController()
+        let harness = try AutomatedRefreshHarness(controller: controller)
+        startAndAssumePanel(harness)
+        controller.pause()
+
+        harness.clock.advance(15 * 60)
+        waitUntil { controller.starts == 1 }
+
+        XCTAssertEqual(harness.box.snapshot?.binding, .bound)
+        XCTAssertEqual(harness.box.snapshot?.bleLink, .ready)
+        XCTAssertTrue(harness.box.snapshot?.isRefreshActive ?? false)
+        controller.completeNext(.success(AutomatedPollController.snapshot(percent: 13)))
+    }
+
     func testIndependentStaleCrossingPollsOnceAndKeepsOtherSourceFresh() throws {
         let controller = AutomatedPollController()
         let harness = try AutomatedRefreshHarness(controller: controller, accountAge: 19 * 60, localEnabled: false)

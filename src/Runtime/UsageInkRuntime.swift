@@ -2,6 +2,7 @@ import Foundation
 
 enum RuntimeCommand: Sendable, Equatable {
     case refreshNow
+    case refreshSources
     case hostWillSleep
     case hostDidWake
     case findAndBindDisplay
@@ -426,6 +427,8 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         switch command {
         case .refreshNow:
             requestManualRefresh()
+        case .refreshSources:
+            requestSourcesRefresh()
         case .hostWillSleep:
             handleHostWillSleep()
         case .hostDidWake:
@@ -665,7 +668,6 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
                 composedAt: previewNow()
             ),
             isRefreshActive: transferActive
-                || pollRunning
                 || manualRefreshPending
                 || automaticRefreshPending
                 || inFlightManualRequest
@@ -753,6 +755,12 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         pollTerminal = false
         startPoll(resetDeadline: false)
         processRefreshRequest()
+    }
+
+    private func requestSourcesRefresh() {
+        dispatchPrecondition(condition: .onQueue(queue))
+        resetPollDeadline(from: now())
+        startPoll(resetDeadline: false)
     }
 
     private var hasRefreshRequest: Bool {

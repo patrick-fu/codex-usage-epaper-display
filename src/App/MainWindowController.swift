@@ -103,6 +103,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var observedSelectedStyleRefresh = false
     private let displayPage: DisplayPageController
     private let contentStylePage = ContentStylePageController()
+    private let sourcesPage: SourcesPageController
     var submit: ((RuntimeCommand) -> Void)?
     var openBluetoothSettings: (() -> Void)?
 
@@ -112,6 +113,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     ) {
         self.snapshot = snapshot
         self.displayPage = DisplayPageController(confirmations: confirmations)
+        self.sourcesPage = SourcesPageController(confirmations: confirmations)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1168, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -131,6 +133,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         displayPage.openBluetoothSettings = { [weak self] in self?.openBluetoothSettings?() }
         displayPage.showDiagnostics = { [weak self] in self?.selectSection(.diagnostics) }
         contentStylePage.submit = { [weak self] command in self?.submit?(command) }
+        sourcesPage.submit = { [weak self] command in self?.submit?(command) }
 
         buildSidebar()
         let sections = MainWindowSection.allCases.reduce(into: [:]) { partial, section in
@@ -222,6 +225,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         updateDisplay(snapshot)
         updateSettings(snapshot)
         updateContentStyle(snapshot)
+        sourcesPage.apply(snapshot)
         if onboardingPhase == .inactive,
            snapshot.shouldPresentSettingsOnLaunch && !didPresentLaunchSettings {
             didPresentLaunchSettings = true
@@ -446,7 +450,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .contentStyle:
             return makeContentStyle()
         case .sources:
-            return makePlaceholder(section, message: "数据来源将在后续切片接入。")
+            return sourcesPage.rootView
         case .diagnostics:
             return makePlaceholder(section, message: "显示器诊断将在后续切片接入。")
         }

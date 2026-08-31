@@ -2,6 +2,82 @@ import XCTest
 @testable import UsageInk
 
 final class RuntimePollTests: XCTestCase {
+    func testRefreshSourcesCoalescesPollAndCompletesUnboundWithoutManualOrBLEWork() throws {
+        let controller = SourceRefreshPollController()
+        let link = SourceRefreshLinkProbe()
+        let root = try makeRoot()
+        let home = try ActivityFixtures.makeHome()
+        addTeardownBlock { try? FileManager.default.removeItem(at: home) }
+        let now = Date(timeIntervalSince1970: 1_787_356_920)
+        try ActivityFixtures.writeRollout(
+            home: home,
+            layer: .sessions,
+            basename: ActivityFixtures.rolloutName(uuid: ActivityFixtures.uuidA),
+            lines: [
+                ActivityFixtures.tokenLine(
+                    timestamp: ActivityFixtures.isoUTC(Int(now.timeIntervalSince1970) - 60),
+                    input: 8,
+                    output: 2
+                )
+            ]
+        )
+        let box = PollSnapshotBox()
+        let runtime = UsageInkRuntime(
+            language: .english,
+            store: PersistenceStore(root: root),
+            activityStore: ActivityStore(root: root),
+            codexHome: home,
+            now: { now },
+            timeZone: TimeZone(secondsFromGMT: 0)!,
+            makeLink: { _ in link },
+            makeCodex: { _ in controller.dependencies }
+        ) { snapshot in
+            box.consume(snapshot)
+        }
+        controller.enqueueImmediate(percent: 12)
+        let started = box.expect("initial poll") {
+            $0.account.windows.first?.usedPercent == 12
+                && $0.localActivity.todayTokens == 10
+                && $0.localActivity.weekTokens == 10
+        }
+        runtime.start()
+        wait(for: [started], timeout: 1.0)
+
+        try ActivityFixtures.writeRollout(
+            home: home,
+            layer: .sessions,
+            basename: ActivityFixtures.rolloutName(uuid: ActivityFixtures.uuidB),
+            lines: [
+                ActivityFixtures.tokenLine(
+                    timestamp: ActivityFixtures.isoUTC(Int(now.timeIntervalSince1970)),
+                    input: 15,
+                    output: 5
+                )
+            ]
+        )
+        controller.pause()
+        runtime.submit(.refreshSources)
+        runtime.submit(.refreshSources)
+        runtime.submit(.refreshSources)
+        waitUntil { controller.starts == 2 }
+        XCTAssertEqual(controller.maximumConcurrent, 1)
+        XCTAssertEqual(link.recoverCount, 0)
+        XCTAssertEqual(link.transferCount, 0)
+
+        let completed = box.expect("source poll completed") {
+            $0.account.windows.first?.usedPercent == 37
+                && $0.localActivity.todayTokens == 30
+                && $0.localActivity.weekTokens == 30
+                && !$0.isRefreshActive
+        }
+        controller.completePaused(percent: 37)
+        wait(for: [completed], timeout: 1.0)
+        XCTAssertEqual(box.snapshot?.binding, .unbound)
+        XCTAssertFalse(box.snapshot?.isRefreshActive ?? true)
+        XCTAssertEqual(controller.starts, 2)
+        XCTAssertEqual(link.recoverCount, 0)
+        XCTAssertEqual(link.transferCount, 0)
+    }
     func testRefreshPublishesDynamicWindowsAndRetainsLastValidOnFailure() throws {
         let factory = ScriptedCodexFactory()
         let clock = ManualCodexClock()
@@ -315,6 +391,112 @@ final class RuntimePollTests: XCTestCase {
         }
         return url
     }
+
+    private func waitUntil(
+        _ file: StaticString = #filePath,
+        line: UInt = #line,
+        _ predicate: @escaping () -> Bool
+    ) {
+        let deadline = Date().addingTimeInterval(1)
+        while Date() < deadline {
+            if predicate() { return }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTFail("condition not met", file: file, line: line)
+    }
+}
+
+private final class SourceRefreshPollController: @unchecked Sendable {
+    private let lock = NSLock()
+    private var nextImmediatePercent: Double?
+    private var pausedCompletion: ((Result<CodexUsageSnapshot, CodexFailure>) -> Void)?
+    private var active = 0
+    private var _starts = 0
+    private var _maximumConcurrent = 0
+    private var paused = false
+
+    var starts: Int { locked { _starts } }
+    var maximumConcurrent: Int { locked { _maximumConcurrent } }
+
+    var dependencies: CodexPollingDependencies {
+        CodexPollingDependencies(
+            isEnabled: true,
+            appVersion: "0.1.0",
+            now: Date.init,
+            resolve: { _ in .success(CodexResolvedBinary(path: "/tmp/fake-codex", version: .minimum)) },
+            poll: { [weak self] _, _, completion in self?.start(completion) }
+        )
+    }
+
+    func enqueueImmediate(percent: Double) { locked { nextImmediatePercent = percent } }
+    func pause() { locked { paused = true } }
+
+    func completePaused(percent: Double) {
+        let completion: ((Result<CodexUsageSnapshot, CodexFailure>) -> Void)? = locked {
+            active -= 1
+            defer { pausedCompletion = nil }
+            return pausedCompletion
+        }
+        completion?(.success(Self.snapshot(percent: percent)))
+    }
+
+    private func start(_ completion: @escaping (Result<CodexUsageSnapshot, CodexFailure>) -> Void) {
+        let immediate: Double? = locked {
+            _starts += 1
+            active += 1
+            _maximumConcurrent = max(_maximumConcurrent, active)
+            if paused {
+                pausedCompletion = completion
+                return nil
+            }
+            active -= 1
+            defer { nextImmediatePercent = nil }
+            return nextImmediatePercent
+        }
+        if let immediate {
+            completion(.success(Self.snapshot(percent: immediate)))
+        }
+    }
+
+    private static func snapshot(percent: Double) -> CodexUsageSnapshot {
+        CodexUsageSnapshot(
+            planType: "pro",
+            windows: [
+                UsageWindowObservation(
+                    slot: .primary,
+                    usedPercent: percent,
+                    windowDurationMins: 300,
+                    resetsAt: 1_800_000_000
+                )
+            ]
+        )
+    }
+
+    private func locked<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+}
+
+private final class SourceRefreshLinkProbe: DisplayLinkControlling {
+    weak var delegate: DisplayLinkDelegate?
+    private(set) var recoverCount = 0
+    private(set) var transferCount = 0
+
+    func attach() {}
+    func confirmBoundIdentity(_ identifier: UUID?) {}
+    func startBindScan() {}
+    func bind(identifier: UUID) {}
+    func recover(identifier: UUID, resetBudget: Bool) { recoverCount += 1 }
+    func unbind() {}
+    func cancelWork() {}
+    func writeWakeupPin(_ pin: UInt8, sessionGeneration: UInt64, configDigest: Data) -> Bool { false }
+    func transferDisplayFrame(blackPlane: Data, redPlane: Data, sessionGeneration: UInt64) -> Bool {
+        transferCount += 1
+        return false
+    }
+    func noteHostWillSleep() {}
 }
 
 private final class PollSnapshotBox: @unchecked Sendable {

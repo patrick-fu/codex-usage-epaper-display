@@ -820,7 +820,8 @@ final class MainWindowControllerTests: XCTestCase {
         for section in MainWindowSection.allCases {
             controller.selectSection(section)
             let identifier = "section.\(section.rawValue).title"
-            XCTAssertEqual((controller.view(withIdentifier: identifier) as? NSTextField)?.stringValue, section.title)
+            let expectedTitle = section == .sources ? "账户与本机活动" : section.title
+            XCTAssertEqual((controller.view(withIdentifier: identifier) as? NSTextField)?.stringValue, expectedTitle)
         }
     }
 

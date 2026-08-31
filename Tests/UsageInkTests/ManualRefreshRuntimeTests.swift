@@ -11,6 +11,7 @@ final class ManualRefreshRuntimeTests: XCTestCase {
             $0.isRefreshActive && $0.previewInput != nil
         }
         harness.runtime.start()
+        harness.runtime.submit(.refreshNow)
         wait(for: [active], timeout: 1.0)
 
         gate.signal()
