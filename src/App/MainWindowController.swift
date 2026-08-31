@@ -53,6 +53,18 @@ enum OverviewStatus: Equatable {
 }
 
 @MainActor
+private enum OnboardingPhase: Equatable {
+    case inactive
+    case privacy
+    case bind
+    case returningToBind
+    case style
+    case awaitingRefresh
+    case success
+    case failure
+}
+
+@MainActor
 final class MainWindowController: NSWindowController, NSWindowDelegate {
     static let windowIdentifier = NSUserInterfaceItemIdentifier("usageink.main")
 
@@ -74,6 +86,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var snapshot: RuntimeSnapshot?
     private var didPresentLaunchSettings = false
     private var primaryRoute: PrimaryRoute = .disabled
+    private var onboardingPhase: OnboardingPhase = .inactive
+    private var selectedCandidateIdentifier: UUID?
+    private var candidateButtonIdentifiers: [String: UUID] = [:]
+    private var displayedCandidateIdentifiers: Set<UUID> = []
+    private var incompatibleCandidateIdentifiers: Set<UUID> = []
+    private var wasFirmwareIncompatible = false
+    private var styleDraft: DisplayStyle = .quotaFocus
+    private var observedSelectedStyleRefresh = false
     var submit: ((RuntimeCommand) -> Void)?
     var openBluetoothSettings: (() -> Void)?
 
@@ -156,13 +176,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         for (candidate, view) in sectionViews {
             view.isHidden = candidate != section
         }
-        for case let button as NSButton in sidebarStack.arrangedSubviews {
-            let isSelected = button.identifier?.rawValue == section.sidebarIdentifier
-            button.contentTintColor = isSelected ? .controlAccentColor : .labelColor
-            button.layer?.backgroundColor = isSelected
-                ? NSColor.selectedContentBackgroundColor.withAlphaComponent(0.12).cgColor
-                : NSColor.clear.cgColor
-        }
+        updateSidebarAppearance(highlighting: onboardingPhase == .success ? .overview : section)
         if let button = Self.search(identifier: section.sidebarIdentifier, from: sidebarStack) as? NSButton {
             window?.makeFirstResponder(button)
         }
@@ -171,15 +185,92 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    private func updateSidebarAppearance(highlighting section: MainWindowSection) {
+        let isInteractive = onboardingPhase == .inactive
+        for case let button as NSButton in sidebarStack.arrangedSubviews {
+            let isSelected = button.identifier?.rawValue == section.sidebarIdentifier
+            button.contentTintColor = isSelected ? .controlAccentColor : .labelColor
+            button.layer?.backgroundColor = isSelected
+                ? NSColor.selectedContentBackgroundColor.withAlphaComponent(0.12).cgColor
+                : NSColor.clear.cgColor
+            button.isEnabled = isInteractive
+            button.alphaValue = isInteractive ? 1 : 0.45
+        }
+    }
+
     func apply(_ snapshot: RuntimeSnapshot) {
         self.snapshot = snapshot
+        advanceOnboarding(with: snapshot)
         updateOverview(snapshot)
         updateDisplay(snapshot)
         updateSettings(snapshot)
-        if snapshot.shouldPresentSettingsOnLaunch && !didPresentLaunchSettings {
+        updateContentStyle(snapshot)
+        if onboardingPhase == .inactive,
+           snapshot.shouldPresentSettingsOnLaunch && !didPresentLaunchSettings {
             didPresentLaunchSettings = true
             selectSection(.settings)
         }
+    }
+
+    private func advanceOnboarding(with snapshot: RuntimeSnapshot) {
+        if onboardingPhase == .inactive, snapshot.showsFirstRunDisclosure {
+            onboardingPhase = .privacy
+            selectSection(.settings)
+        }
+        switch onboardingPhase {
+        case .returningToBind where snapshot.binding == .unbound:
+            onboardingPhase = .bind
+            selectedCandidateIdentifier = nil
+            selectSection(.display)
+            submit?(.findAndBindDisplay)
+        case .bind where snapshot.binding == .bound && snapshot.bleLink == .ready:
+            onboardingPhase = .style
+            styleDraft = .quotaFocus
+            selectedCandidateIdentifier = nil
+            selectSection(.contentStyle)
+        case .style where Self.hasLostOnboardingBinding(snapshot):
+            onboardingPhase = .failure
+            selectSection(.contentStyle)
+        case .awaitingRefresh:
+            guard !Self.hasLostOnboardingBinding(snapshot) else {
+                onboardingPhase = .failure
+                selectSection(.contentStyle)
+                return
+            }
+            guard snapshot.displayStyle == styleDraft else { return }
+            if snapshot.isRefreshActive,
+               snapshot.inFlightDisplayStyle == nil || snapshot.inFlightDisplayStyle == styleDraft {
+                observedSelectedStyleRefresh = true
+            } else if observedSelectedStyleRefresh, !snapshot.isRefreshActive {
+                if snapshot.binding == .bound,
+                   snapshot.bleLink == .ready,
+                   snapshot.panelTrust == .assumed {
+                    onboardingPhase = .success
+                } else {
+                    onboardingPhase = .failure
+                }
+                selectSection(.contentStyle)
+            }
+        case .success where !Self.isOnboardingReady(snapshot) || snapshot.panelTrust != .assumed:
+            onboardingPhase = .failure
+            selectSection(.contentStyle)
+        default:
+            break
+        }
+    }
+
+    private static func hasLostOnboardingBinding(_ snapshot: RuntimeSnapshot) -> Bool {
+        guard snapshot.binding == .bound else { return true }
+        switch snapshot.bleLink {
+        case .disconnected, .unavailable, .unreachable:
+            return true
+        case .unbound, .scanning, .connecting, .discovering, .subscribing, .awaitingConfig, .initializing, .ready:
+            return false
+        }
+    }
+
+    private static func isOnboardingReady(_ snapshot: RuntimeSnapshot) -> Bool {
+        snapshot.binding == .bound && snapshot.bleLink == .ready
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -287,7 +378,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .display:
             return makeDisplay()
         case .contentStyle:
-            return makePlaceholder(section, message: "内容与样式将在后续切片接入。")
+            return makeContentStyle()
         case .sources:
             return makePlaceholder(section, message: "数据来源将在后续切片接入。")
         case .diagnostics:
@@ -316,6 +407,266 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             detail.leadingAnchor.constraint(equalTo: title.leadingAnchor),
             detail.widthAnchor.constraint(lessThanOrEqualToConstant: 620),
         ])
+        return view
+    }
+
+    private func makeContentStyle() -> NSView {
+        let view = NSView()
+        view.identifier = NSUserInterfaceItemIdentifier("section.contentStyle")
+        let regular = makePlaceholder(
+            .contentStyle,
+            message: "内容与样式将在后续切片接入。"
+        )
+        regular.identifier = NSUserInterfaceItemIdentifier("contentStyle.regular")
+        let onboarding = makeOnboardingStyle()
+        onboarding.identifier = NSUserInterfaceItemIdentifier("contentStyle.onboarding")
+        let result = makeOnboardingResult()
+        result.identifier = NSUserInterfaceItemIdentifier("contentStyle.result")
+        for child in [regular, onboarding, result] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(child)
+            NSLayoutConstraint.activate([
+                child.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                child.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                child.topAnchor.constraint(equalTo: view.topAnchor),
+                child.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            ])
+        }
+        return view
+    }
+
+    private func makeOnboardingStyle() -> NSView {
+        let view = NSView()
+        let step = NSTextField(labelWithString: "步骤 3/4")
+        step.identifier = NSUserInterfaceItemIdentifier("onboarding.style.step")
+        step.font = .systemFont(ofSize: 13, weight: .semibold)
+        step.textColor = .secondaryLabelColor
+        step.translatesAutoresizingMaskIntoConstraints = false
+        let title = NSTextField(labelWithString: "选择内容样式")
+        title.identifier = NSUserInterfaceItemIdentifier("onboarding.style.title")
+        title.font = .systemFont(ofSize: 28, weight: .semibold)
+        title.translatesAutoresizingMaskIntoConstraints = false
+        let detail = NSTextField(wrappingLabelWithString: "选择只会更新此设置流程中的预览；完成后才写入显示器偏好。")
+        detail.textColor = .secondaryLabelColor
+        detail.translatesAutoresizingMaskIntoConstraints = false
+        let cards = NSStackView()
+        cards.identifier = NSUserInterfaceItemIdentifier("onboarding.style.cards")
+        cards.orientation = .horizontal
+        cards.alignment = .top
+        cards.distribution = .fillEqually
+        cards.spacing = 12
+        cards.translatesAutoresizingMaskIntoConstraints = false
+        for (style, title, description) in [
+            (DisplayStyle.balanced, "Balanced", "均衡呈现限额与活动。"),
+            (.quotaFocus, "Quota Focus", "突出当前限额与剩余额度。"),
+            (.activityFocus, "Activity Focus", "突出今日和本周本机活动。"),
+        ] {
+            let button = NSButton(title: "\(title)\n\(description)", target: self, action: #selector(selectOnboardingStyle(_:)))
+            button.identifier = NSUserInterfaceItemIdentifier("onboarding.style.\(style.rawValue)")
+            button.setAccessibilityIdentifier("onboarding.style.\(style.rawValue)")
+            button.setAccessibilityLabel("\(title)，\(description)")
+            button.bezelStyle = .rounded
+            button.alignment = .center
+            button.lineBreakMode = .byWordWrapping
+            button.setButtonType(.pushOnPushOff)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.heightAnchor.constraint(equalToConstant: 86).isActive = true
+            cards.addArrangedSubview(button)
+        }
+        let previewLabel = NSTextField(labelWithString: "电子纸预览")
+        previewLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        previewLabel.translatesAutoresizingMaskIntoConstraints = false
+        let preview = NSImageView()
+        preview.identifier = NSUserInterfaceItemIdentifier("onboarding.style.preview")
+        preview.setAccessibilityIdentifier("onboarding.style.preview")
+        preview.setAccessibilityLabel("所选样式的电子纸预览")
+        preview.imageScaling = .scaleProportionallyUpOrDown
+        preview.translatesAutoresizingMaskIntoConstraints = false
+        let working = NSTextField(labelWithString: "")
+        working.identifier = NSUserInterfaceItemIdentifier("onboarding.style.working")
+        working.textColor = .secondaryLabelColor
+        working.translatesAutoresizingMaskIntoConstraints = false
+        let back = NSButton(title: "返回绑定", target: self, action: #selector(returnToOnboardingBind))
+        back.identifier = NSUserInterfaceItemIdentifier("onboarding.style.back")
+        back.bezelStyle = .rounded
+        back.translatesAutoresizingMaskIntoConstraints = false
+        let continueButton = NSButton(
+            title: "继续：完成绑定",
+            target: self,
+            action: #selector(completeOnboardingStyle)
+        )
+        continueButton.identifier = NSUserInterfaceItemIdentifier("onboarding.style.continue")
+        continueButton.setAccessibilityIdentifier("onboarding.style.continue")
+        continueButton.bezelStyle = .rounded
+        continueButton.translatesAutoresizingMaskIntoConstraints = false
+        let actions = NSStackView(views: [back, continueButton])
+        actions.orientation = .horizontal
+        actions.spacing = 12
+        actions.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(step)
+        view.addSubview(title)
+        view.addSubview(detail)
+        view.addSubview(cards)
+        view.addSubview(previewLabel)
+        view.addSubview(preview)
+        view.addSubview(working)
+        view.addSubview(actions)
+        NSLayoutConstraint.activate([
+            step.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 30),
+            step.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 32),
+            title.topAnchor.constraint(equalTo: step.bottomAnchor, constant: 8),
+            title.leadingAnchor.constraint(equalTo: step.leadingAnchor),
+            detail.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 12),
+            detail.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            detail.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -32),
+            cards.topAnchor.constraint(equalTo: detail.bottomAnchor, constant: 18),
+            cards.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            cards.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -32),
+            previewLabel.topAnchor.constraint(equalTo: cards.bottomAnchor, constant: 20),
+            previewLabel.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            preview.topAnchor.constraint(equalTo: previewLabel.bottomAnchor, constant: 8),
+            preview.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            preview.widthAnchor.constraint(equalToConstant: 320),
+            preview.heightAnchor.constraint(equalToConstant: 240),
+            working.leadingAnchor.constraint(equalTo: preview.trailingAnchor, constant: 18),
+            working.centerYAnchor.constraint(equalTo: preview.centerYAnchor),
+            actions.topAnchor.constraint(greaterThanOrEqualTo: preview.bottomAnchor, constant: 18),
+            actions.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            actions.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -28),
+        ])
+        return view
+    }
+
+    private func makeOnboardingResult() -> NSView {
+        let view = NSView()
+        let success = NSView()
+        success.identifier = NSUserInterfaceItemIdentifier("onboarding.result.success")
+        let check = NSImageView()
+        check.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)
+        check.contentTintColor = .systemGreen
+        check.translatesAutoresizingMaskIntoConstraints = false
+        let step = NSTextField(labelWithString: "步骤 4/4")
+        step.identifier = NSUserInterfaceItemIdentifier("onboarding.result.step")
+        step.font = .systemFont(ofSize: 13, weight: .semibold)
+        step.textColor = .secondaryLabelColor
+        step.translatesAutoresizingMaskIntoConstraints = false
+        let title = NSTextField(labelWithString: "UsageInk 已准备好")
+        title.font = .systemFont(ofSize: 28, weight: .semibold)
+        title.translatesAutoresizingMaskIntoConstraints = false
+        let display = NSTextField(labelWithString: "Bound Display")
+        display.identifier = NSUserInterfaceItemIdentifier("onboarding.result.boundDisplay")
+        display.translatesAutoresizingMaskIntoConstraints = false
+        let trust = NSTextField(labelWithString: "Panel Trust assumed")
+        trust.identifier = NSUserInterfaceItemIdentifier("onboarding.result.panelTrust")
+        trust.textColor = .systemGreen
+        trust.translatesAutoresizingMaskIntoConstraints = false
+        let preview = NSImageView()
+        preview.identifier = NSUserInterfaceItemIdentifier("onboarding.result.preview")
+        preview.setAccessibilityIdentifier("onboarding.result.preview")
+        preview.setAccessibilityLabel("Display connected preview")
+        preview.imageScaling = .scaleProportionallyUpOrDown
+        preview.translatesAutoresizingMaskIntoConstraints = false
+        let open = NSButton(title: "打开概览", target: self, action: #selector(openOnboardingOverview))
+        open.identifier = NSUserInterfaceItemIdentifier("onboarding.result.openOverview")
+        open.setAccessibilityIdentifier("onboarding.result.openOverview")
+        open.bezelStyle = .rounded
+        open.translatesAutoresizingMaskIntoConstraints = false
+        success.addSubview(check)
+        success.addSubview(step)
+        success.addSubview(title)
+        success.addSubview(display)
+        success.addSubview(trust)
+        success.addSubview(preview)
+        success.addSubview(open)
+        NSLayoutConstraint.activate([
+            check.topAnchor.constraint(equalTo: success.safeAreaLayoutGuide.topAnchor, constant: 30),
+            check.leadingAnchor.constraint(equalTo: success.leadingAnchor, constant: 32),
+            check.widthAnchor.constraint(equalToConstant: 28),
+            check.heightAnchor.constraint(equalToConstant: 28),
+            step.leadingAnchor.constraint(equalTo: check.trailingAnchor, constant: 12),
+            step.centerYAnchor.constraint(equalTo: check.centerYAnchor),
+            title.topAnchor.constraint(equalTo: check.bottomAnchor, constant: 12),
+            title.leadingAnchor.constraint(equalTo: check.leadingAnchor),
+            display.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 16),
+            display.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            trust.topAnchor.constraint(equalTo: display.bottomAnchor, constant: 8),
+            trust.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            preview.topAnchor.constraint(equalTo: trust.bottomAnchor, constant: 18),
+            preview.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            preview.widthAnchor.constraint(equalToConstant: 320),
+            preview.heightAnchor.constraint(equalToConstant: 240),
+            open.topAnchor.constraint(equalTo: preview.bottomAnchor, constant: 18),
+            open.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            open.bottomAnchor.constraint(lessThanOrEqualTo: success.safeAreaLayoutGuide.bottomAnchor, constant: -28),
+        ])
+        let failure = NSView()
+        failure.identifier = NSUserInterfaceItemIdentifier("onboarding.result.failure")
+        let failureStep = NSTextField(labelWithString: "步骤 4/4")
+        failureStep.font = .systemFont(ofSize: 13, weight: .semibold)
+        failureStep.textColor = .secondaryLabelColor
+        failureStep.translatesAutoresizingMaskIntoConstraints = false
+        let failureTitle = NSTextField(labelWithString: "尚未建立可用显示器")
+        failureTitle.font = .systemFont(ofSize: 28, weight: .semibold)
+        failureTitle.translatesAutoresizingMaskIntoConstraints = false
+        let failureDetail = NSTextField(wrappingLabelWithString: "首次电子纸帧未成功完成。请重新选择设备后再试。")
+        failureDetail.textColor = .secondaryLabelColor
+        failureDetail.translatesAutoresizingMaskIntoConstraints = false
+        let failureDisplay = NSTextField(labelWithString: "Bound Display: 未建立")
+        failureDisplay.identifier = NSUserInterfaceItemIdentifier("onboarding.result.failure.boundDisplay")
+        failureDisplay.setAccessibilityIdentifier("onboarding.result.failure.boundDisplay")
+        failureDisplay.setAccessibilityLabel("Bound Display 未建立")
+        failureDisplay.translatesAutoresizingMaskIntoConstraints = false
+        let failureTrust = NSTextField(labelWithString: "Panel Trust invalid")
+        failureTrust.identifier = NSUserInterfaceItemIdentifier("onboarding.result.failure.panelTrust")
+        failureTrust.setAccessibilityIdentifier("onboarding.result.failure.panelTrust")
+        failureTrust.setAccessibilityLabel("Panel Trust invalid")
+        failureTrust.textColor = .systemRed
+        failureTrust.translatesAutoresizingMaskIntoConstraints = false
+        let failureEPDResult = NSTextField(labelWithString: "Display not bound")
+        failureEPDResult.identifier = NSUserInterfaceItemIdentifier("onboarding.result.failure.epdResult")
+        failureEPDResult.setAccessibilityIdentifier("onboarding.result.failure.epdResult")
+        failureEPDResult.setAccessibilityLabel("Display not bound")
+        failureEPDResult.textColor = .secondaryLabelColor
+        failureEPDResult.translatesAutoresizingMaskIntoConstraints = false
+        let retry = NSButton(title: "重新选择设备", target: self, action: #selector(retryOnboardingBind))
+        retry.identifier = NSUserInterfaceItemIdentifier("onboarding.result.retryBind")
+        retry.setAccessibilityIdentifier("onboarding.result.retryBind")
+        retry.bezelStyle = .rounded
+        retry.translatesAutoresizingMaskIntoConstraints = false
+        failure.addSubview(failureStep)
+        failure.addSubview(failureTitle)
+        failure.addSubview(failureDetail)
+        failure.addSubview(failureDisplay)
+        failure.addSubview(failureTrust)
+        failure.addSubview(failureEPDResult)
+        failure.addSubview(retry)
+        NSLayoutConstraint.activate([
+            failureStep.topAnchor.constraint(equalTo: failure.safeAreaLayoutGuide.topAnchor, constant: 30),
+            failureStep.leadingAnchor.constraint(equalTo: failure.leadingAnchor, constant: 32),
+            failureTitle.topAnchor.constraint(equalTo: failureStep.bottomAnchor, constant: 8),
+            failureTitle.leadingAnchor.constraint(equalTo: failureStep.leadingAnchor),
+            failureDetail.topAnchor.constraint(equalTo: failureTitle.bottomAnchor, constant: 16),
+            failureDetail.leadingAnchor.constraint(equalTo: failureTitle.leadingAnchor),
+            failureDetail.trailingAnchor.constraint(lessThanOrEqualTo: failure.trailingAnchor, constant: -32),
+            failureDisplay.topAnchor.constraint(equalTo: failureDetail.bottomAnchor, constant: 18),
+            failureDisplay.leadingAnchor.constraint(equalTo: failureTitle.leadingAnchor),
+            failureTrust.topAnchor.constraint(equalTo: failureDisplay.bottomAnchor, constant: 8),
+            failureTrust.leadingAnchor.constraint(equalTo: failureTitle.leadingAnchor),
+            failureEPDResult.topAnchor.constraint(equalTo: failureTrust.bottomAnchor, constant: 18),
+            failureEPDResult.leadingAnchor.constraint(equalTo: failureTitle.leadingAnchor),
+            retry.topAnchor.constraint(equalTo: failureEPDResult.bottomAnchor, constant: 20),
+            retry.leadingAnchor.constraint(equalTo: failureTitle.leadingAnchor),
+        ])
+        for child in [success, failure] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(child)
+            NSLayoutConstraint.activate([
+                child.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                child.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                child.topAnchor.constraint(equalTo: view.topAnchor),
+                child.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            ])
+        }
         return view
     }
 
@@ -410,6 +761,26 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private func makeDisplay() -> NSView {
         let view = NSView()
         view.identifier = NSUserInterfaceItemIdentifier("section.display")
+        let regular = makeRegularDisplay()
+        regular.identifier = NSUserInterfaceItemIdentifier("display.regular")
+        let onboarding = makeOnboardingBind()
+        onboarding.identifier = NSUserInterfaceItemIdentifier("display.onboarding")
+        view.addSubview(regular)
+        view.addSubview(onboarding)
+        for child in [regular, onboarding] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                child.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                child.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                child.topAnchor.constraint(equalTo: view.topAnchor),
+                child.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            ])
+        }
+        return view
+    }
+
+    private func makeRegularDisplay() -> NSView {
+        let view = NSView()
         let title = NSTextField(labelWithString: MainWindowSection.display.title)
         title.font = .systemFont(ofSize: 28, weight: .semibold)
         title.identifier = NSUserInterfaceItemIdentifier("section.display.title")
@@ -448,6 +819,74 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             find.leadingAnchor.constraint(equalTo: title.leadingAnchor),
             candidates.topAnchor.constraint(equalTo: find.bottomAnchor, constant: 24),
             candidates.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+        ])
+        return view
+    }
+
+    private func makeOnboardingBind() -> NSView {
+        let view = NSView()
+        let step = NSTextField(labelWithString: "步骤 2/4")
+        step.identifier = NSUserInterfaceItemIdentifier("onboarding.bind.step")
+        step.font = .systemFont(ofSize: 13, weight: .semibold)
+        step.textColor = .secondaryLabelColor
+        step.translatesAutoresizingMaskIntoConstraints = false
+        let title = NSTextField(labelWithString: "绑定你的 EPD-nRF5")
+        title.identifier = NSUserInterfaceItemIdentifier("onboarding.bind.title")
+        title.font = .systemFont(ofSize: 28, weight: .semibold)
+        title.translatesAutoresizingMaskIntoConstraints = false
+        let detail = NSTextField(wrappingLabelWithString: "选择附近广播的显示器，再确认绑定。兼容性会在连接后验证。")
+        detail.identifier = NSUserInterfaceItemIdentifier("onboarding.bind.detail")
+        detail.textColor = .secondaryLabelColor
+        detail.translatesAutoresizingMaskIntoConstraints = false
+        let status = NSTextField(wrappingLabelWithString: "正在扫描显示器…")
+        status.identifier = NSUserInterfaceItemIdentifier("onboarding.bind.status")
+        status.setAccessibilityIdentifier("onboarding.bind.status")
+        status.textColor = .secondaryLabelColor
+        status.translatesAutoresizingMaskIntoConstraints = false
+        let candidates = NSStackView()
+        candidates.identifier = NSUserInterfaceItemIdentifier("onboarding.bind.candidates")
+        candidates.setAccessibilityIdentifier("onboarding.bind.candidates")
+        candidates.orientation = .vertical
+        candidates.alignment = .leading
+        candidates.spacing = 10
+        candidates.translatesAutoresizingMaskIntoConstraints = false
+        let rescan = NSButton(title: "重新扫描", target: self, action: #selector(rescanOnboardingDisplays))
+        rescan.identifier = NSUserInterfaceItemIdentifier("onboarding.bind.rescan")
+        rescan.setAccessibilityIdentifier("onboarding.bind.rescan")
+        rescan.bezelStyle = .rounded
+        rescan.translatesAutoresizingMaskIntoConstraints = false
+        let confirm = NSButton(title: "绑定此显示器", target: self, action: #selector(confirmOnboardingBind))
+        confirm.identifier = NSUserInterfaceItemIdentifier("onboarding.bind.confirm")
+        confirm.setAccessibilityIdentifier("onboarding.bind.confirm")
+        confirm.bezelStyle = .rounded
+        confirm.translatesAutoresizingMaskIntoConstraints = false
+        let actions = NSStackView(views: [rescan, confirm])
+        actions.orientation = .horizontal
+        actions.spacing = 12
+        actions.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(step)
+        view.addSubview(title)
+        view.addSubview(detail)
+        view.addSubview(status)
+        view.addSubview(candidates)
+        view.addSubview(actions)
+        NSLayoutConstraint.activate([
+            step.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 30),
+            step.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 32),
+            title.topAnchor.constraint(equalTo: step.bottomAnchor, constant: 8),
+            title.leadingAnchor.constraint(equalTo: step.leadingAnchor),
+            detail.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 12),
+            detail.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            detail.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -32),
+            status.topAnchor.constraint(equalTo: detail.bottomAnchor, constant: 18),
+            status.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            status.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -32),
+            candidates.topAnchor.constraint(equalTo: status.bottomAnchor, constant: 18),
+            candidates.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            candidates.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -32),
+            actions.topAnchor.constraint(greaterThanOrEqualTo: candidates.bottomAnchor, constant: 22),
+            actions.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            actions.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -28),
         ])
         return view
     }
@@ -603,8 +1042,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         (sectionView(.overview, identifier: "overview.action.primary") as? NSButton)?.isEnabled = false
         primaryRoute = .disabled
         if let display = sectionViews[.display] {
+            Self.search(identifier: "display.regular", from: display)?.isHidden = false
+            Self.search(identifier: "display.onboarding", from: display)?.isHidden = true
             (Self.search(identifier: "display.scan.status", from: display) as? NSTextField)?.stringValue = "正在载入显示器状态…"
             (Self.search(identifier: "display.action.findAndBind", from: display) as? NSButton)?.isEnabled = false
+        }
+        if let contentStyle = sectionViews[.contentStyle] {
+            Self.search(identifier: "contentStyle.regular", from: contentStyle)?.isHidden = false
+            Self.search(identifier: "contentStyle.onboarding", from: contentStyle)?.isHidden = true
+            Self.search(identifier: "contentStyle.result", from: contentStyle)?.isHidden = true
         }
         if let settings = sectionViews[.settings] {
             Self.search(identifier: "settings.firstRun.blocks", from: settings)?.isHidden = true
@@ -615,7 +1061,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private func updateSettings(_ snapshot: RuntimeSnapshot) {
         guard let settings = sectionViews[.settings] else { return }
-        let showsDisclosure = snapshot.showsFirstRunDisclosure
+        let showsDisclosure = snapshot.showsFirstRunDisclosure && onboardingPhase == .privacy
         (Self.search(identifier: "section.settings.title", from: settings) as? NSTextField)?.stringValue =
             showsDisclosure ? "UsageInk 如何处理数据" : MainWindowSection.settings.title
         (Self.search(identifier: "settings.firstRun.summary", from: settings) as? NSTextField)?.stringValue =
@@ -627,11 +1073,133 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         continueButton?.isEnabled = showsDisclosure && snapshot.binding == .unbound
     }
 
+    private func updateContentStyle(_ snapshot: RuntimeSnapshot) {
+        guard let contentStyle = sectionViews[.contentStyle] else { return }
+        let showsStyle = onboardingPhase == .style || onboardingPhase == .awaitingRefresh
+        let showsResult = onboardingPhase == .success || onboardingPhase == .failure
+        Self.search(identifier: "contentStyle.regular", from: contentStyle)?.isHidden = showsStyle || showsResult
+        Self.search(identifier: "contentStyle.onboarding", from: contentStyle)?.isHidden = !showsStyle
+        Self.search(identifier: "contentStyle.result", from: contentStyle)?.isHidden = !showsResult
+        guard showsStyle || showsResult else { return }
+        if let onboarding = Self.search(identifier: "contentStyle.onboarding", from: contentStyle) {
+            updateOnboardingStyle(snapshot, view: onboarding)
+        }
+        if let result = Self.search(identifier: "contentStyle.result", from: contentStyle) {
+            updateOnboardingResult(snapshot, view: result)
+        }
+    }
+
+    private func updateOnboardingStyle(_ snapshot: RuntimeSnapshot, view: NSView) {
+        let waiting = onboardingPhase == .awaitingRefresh
+        let cards = DisplayStyle.allCases.compactMap { style in
+            Self.search(identifier: "onboarding.style.\(style.rawValue)", from: view) as? NSButton
+        }
+        for button in cards {
+            guard let raw = button.identifier?.rawValue,
+                  let style = DisplayStyle(rawValue: raw.replacingOccurrences(of: "onboarding.style.", with: "")) else {
+                continue
+            }
+            button.state = style == styleDraft ? .on : .off
+            button.isEnabled = !waiting
+        }
+        (Self.search(identifier: "onboarding.style.back", from: view) as? NSButton)?.isEnabled = !waiting
+        let continueButton = Self.search(identifier: "onboarding.style.continue", from: view) as? NSButton
+        continueButton?.isEnabled = onboardingPhase == .style
+            && Self.isOnboardingReady(snapshot)
+            && snapshot.isPersistenceWritable
+        let working = Self.search(identifier: "onboarding.style.working", from: view) as? NSTextField
+        working?.stringValue = waiting ? "正在写入首个完整电子纸帧…" : ""
+        guard let preview = Self.search(identifier: "onboarding.style.preview", from: view) as? NSImageView else {
+            return
+        }
+        guard var input = snapshot.previewInput else {
+            preview.image = nil
+            return
+        }
+        input.preferences.displayStyle = styleDraft
+        do {
+            let frame = try DisplayFrameComposer.compose(input)
+            preview.image = Self.previewImage(frame: frame)
+            preview.setAccessibilityLabel(Self.previewAccessibilityLabel(input))
+        } catch {
+            preview.image = nil
+        }
+    }
+
+    private func updateOnboardingResult(_ snapshot: RuntimeSnapshot, view: NSView) {
+        let success = Self.search(identifier: "onboarding.result.success", from: view)
+        let failure = Self.search(identifier: "onboarding.result.failure", from: view)
+        success?.isHidden = onboardingPhase != .success
+        failure?.isHidden = onboardingPhase != .failure
+        if onboardingPhase == .failure, let failure {
+            let displayName = Self.failureDisplayName(snapshot)
+            let display = Self.search(
+                identifier: "onboarding.result.failure.boundDisplay",
+                from: failure
+            ) as? NSTextField
+            display?.stringValue = "Bound Display: \(displayName)"
+            display?.setAccessibilityLabel(display?.stringValue ?? "Bound Display")
+            (Self.search(identifier: "onboarding.result.failure.panelTrust", from: failure) as? NSTextField)?.stringValue =
+                "Panel Trust invalid"
+            let result = Self.failureEPDResult(snapshot)
+            let epdResult = Self.search(
+                identifier: "onboarding.result.failure.epdResult",
+                from: failure
+            ) as? NSTextField
+            epdResult?.stringValue = result
+            epdResult?.setAccessibilityLabel(result)
+            return
+        }
+        guard onboardingPhase == .success, let success else { return }
+        let name = snapshot.boundDisplayName ?? "Bound Display"
+        (Self.search(identifier: "onboarding.result.boundDisplay", from: success) as? NSTextField)?.stringValue =
+            "Bound Display: \(name)"
+        (Self.search(identifier: "onboarding.result.panelTrust", from: success) as? NSTextField)?.stringValue =
+            "Panel Trust assumed"
+        guard let preview = Self.search(identifier: "onboarding.result.preview", from: success) as? NSImageView,
+              let input = snapshot.previewInput else {
+            return
+        }
+        do {
+            preview.image = Self.previewImage(frame: try DisplayFrameComposer.compose(input))
+            preview.setAccessibilityLabel("Display connected preview")
+        } catch {
+            preview.image = nil
+        }
+    }
+
+    private static func failureDisplayName(_ snapshot: RuntimeSnapshot) -> String {
+        if snapshot.binding == .bound {
+            return snapshot.boundDisplayName ?? "Bound Display"
+        }
+        return "未建立"
+    }
+
+    private static func failureEPDResult(_ snapshot: RuntimeSnapshot) -> String {
+        guard snapshot.binding == .bound else { return "Display not bound" }
+        switch snapshot.bleLink {
+        case .disconnected, .unavailable, .unreachable:
+            return "Display unavailable"
+        case .unbound, .scanning, .connecting, .discovering, .subscribing, .awaitingConfig, .initializing, .ready:
+            return "Initial frame not completed"
+        }
+    }
+
     private func updateDisplay(_ snapshot: RuntimeSnapshot) {
-        guard let display = sectionViews[.display],
-              let status = Self.search(identifier: "display.scan.status", from: display) as? NSTextField,
-              let find = Self.search(identifier: "display.action.findAndBind", from: display) as? NSButton,
-              let candidates = Self.search(identifier: "display.candidates", from: display) as? NSStackView else {
+        guard let display = sectionViews[.display] else {
+            return
+        }
+        let isOnboarding = onboardingPhase == .bind || onboardingPhase == .returningToBind
+        Self.search(identifier: "display.regular", from: display)?.isHidden = isOnboarding
+        Self.search(identifier: "display.onboarding", from: display)?.isHidden = !isOnboarding
+        if isOnboarding {
+            updateOnboardingBind(snapshot, display: display)
+            return
+        }
+        guard let regular = Self.search(identifier: "display.regular", from: display),
+              let status = Self.search(identifier: "display.scan.status", from: regular) as? NSTextField,
+              let find = Self.search(identifier: "display.action.findAndBind", from: regular) as? NSButton,
+              let candidates = Self.search(identifier: "display.candidates", from: regular) as? NSStackView else {
             return
         }
         find.isEnabled = snapshot.binding == .unbound
@@ -665,6 +1233,95 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             button.setAccessibilityLabel("绑定 \(name)，信号 \(candidate.rssi)")
             button.bezelStyle = .rounded
             candidates.addArrangedSubview(button)
+        }
+    }
+
+    private func updateOnboardingBind(_ snapshot: RuntimeSnapshot, display: NSView) {
+        guard let onboarding = Self.search(identifier: "display.onboarding", from: display),
+              let status = Self.search(identifier: "onboarding.bind.status", from: onboarding) as? NSTextField,
+              let candidates = Self.search(identifier: "onboarding.bind.candidates", from: onboarding) as? NSStackView,
+              let rescan = Self.search(identifier: "onboarding.bind.rescan", from: onboarding) as? NSButton,
+              let confirm = Self.search(identifier: "onboarding.bind.confirm", from: onboarding) as? NSButton else {
+            return
+        }
+        let connecting = Self.isConnecting(snapshot.bleLink)
+        let isReturning = onboardingPhase == .returningToBind
+        let isFirmwareIncompatible = snapshot.lastBLEClassification == .firmwareIncompatible
+        status.stringValue = isReturning ? "正在解除当前显示器…" : Self.onboardingBindStatus(snapshot)
+        status.textColor = snapshot.lastBLEClassification == nil ? .secondaryLabelColor : .systemRed
+        let currentIdentifiers = Set(snapshot.bindCandidates.map(\.identifier))
+        if isFirmwareIncompatible,
+           !wasFirmwareIncompatible,
+           let selectedCandidateIdentifier {
+            incompatibleCandidateIdentifiers.insert(selectedCandidateIdentifier)
+            self.selectedCandidateIdentifier = nil
+        }
+        wasFirmwareIncompatible = isFirmwareIncompatible
+        if displayedCandidateIdentifiers != currentIdentifiers || isReturning {
+            self.selectedCandidateIdentifier = nil
+        }
+        displayedCandidateIdentifiers = currentIdentifiers
+        for arranged in candidates.arrangedSubviews {
+            candidates.removeArrangedSubview(arranged)
+            arranged.removeFromSuperview()
+        }
+        candidateButtonIdentifiers.removeAll()
+        var duplicateCounts: [String: Int] = [:]
+        for candidate in snapshot.bindCandidates {
+            let base = candidate.shortIdentifier.lowercased()
+            let count = duplicateCounts[base, default: 0]
+            duplicateCounts[base] = count + 1
+            let suffix = count == 0 ? base : "\(base)-\(count + 1)"
+            let identifier = "onboarding.bind.candidate.\(suffix)"
+            candidateButtonIdentifiers[identifier] = candidate.identifier
+            let name = ProductState.sanitizedDisplayName(candidate.advertisedName) ?? "未命名显示器"
+            let button = NSButton(
+                title: "\(name) · RSSI \(candidate.rssi) · \(candidate.shortIdentifier)",
+                target: self,
+                action: #selector(selectOnboardingCandidate(_:))
+            )
+            button.identifier = NSUserInterfaceItemIdentifier(identifier)
+            button.setAccessibilityIdentifier(identifier)
+            button.setAccessibilityLabel("选择 \(name)，信号 \(candidate.rssi)，标识 \(candidate.shortIdentifier)")
+            button.bezelStyle = .rounded
+            button.state = candidate.identifier == selectedCandidateIdentifier ? .on : .off
+            button.isEnabled = !connecting
+                && !isReturning
+                && !incompatibleCandidateIdentifiers.contains(candidate.identifier)
+            candidates.addArrangedSubview(button)
+        }
+        rescan.isEnabled = !connecting && !isReturning
+        confirm.isEnabled = !connecting
+            && !isReturning
+            && selectedCandidateIdentifier.map { !incompatibleCandidateIdentifiers.contains($0) } == true
+    }
+
+    private static func isConnecting(_ state: BLELinkState) -> Bool {
+        switch state {
+        case .connecting, .discovering, .subscribing, .awaitingConfig, .initializing:
+            return true
+        case .unavailable, .unbound, .scanning, .ready, .disconnected, .unreachable:
+            return false
+        }
+    }
+
+    private static func onboardingBindStatus(_ snapshot: RuntimeSnapshot) -> String {
+        if let classification = snapshot.lastBLEClassification {
+            return classification.menuText(language: .simplifiedChinese)
+        }
+        switch snapshot.bleLink {
+        case .scanning:
+            return snapshot.bindCandidates.isEmpty ? "正在扫描显示器…" : "请选择要绑定的显示器。"
+        case .connecting, .discovering, .subscribing, .awaitingConfig, .initializing:
+            return snapshot.bleLink.menuText(language: .simplifiedChinese) ?? "正在连接显示器…"
+        case .unavailable:
+            return "蓝牙不可用"
+        case .unreachable:
+            return "显示器不可用"
+        case .unbound:
+            return snapshot.bindCandidates.isEmpty ? "未找到可绑定显示器。" : "请选择要绑定的显示器。"
+        case .ready, .disconnected:
+            return "正在确认已绑定显示器…"
         }
     }
 
@@ -967,6 +1624,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func sidebarSelected(_ sender: NSButton) {
+        guard onboardingPhase == .inactive else { return }
         guard let raw = sender.identifier?.rawValue,
               let section = MainWindowSection(rawValue: raw.replacingOccurrences(of: "sidebar.", with: "")) else {
             return
@@ -1001,11 +1659,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func continueFirstRun() {
         showWindow(nil)
+        guard onboardingPhase == .privacy else { return }
         findAndBindDisplay()
     }
 
     @objc func findAndBindDisplay() {
+        if onboardingPhase == .privacy {
+            onboardingPhase = .bind
+            selectedCandidateIdentifier = nil
+        }
         selectSection(.display)
+        if let snapshot {
+            updateDisplay(snapshot)
+        }
         submit?(.findAndBindDisplay)
     }
 
@@ -1017,6 +1683,108 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         submit?(.bindDisplay(identifier))
+    }
+
+    @objc private func selectOnboardingCandidate(_ sender: NSButton) {
+        guard onboardingPhase == .bind,
+              let snapshot,
+              !Self.isConnecting(snapshot.bleLink),
+              let raw = sender.identifier?.rawValue,
+              let identifier = candidateButtonIdentifiers[raw],
+              !incompatibleCandidateIdentifiers.contains(identifier),
+              snapshot.bindCandidates.contains(where: { $0.identifier == identifier }) else {
+            return
+        }
+        selectedCandidateIdentifier = identifier
+        updateDisplay(snapshot)
+    }
+
+    @objc private func rescanOnboardingDisplays() {
+        guard onboardingPhase == .bind,
+              let snapshot,
+              !Self.isConnecting(snapshot.bleLink) else {
+            return
+        }
+        selectedCandidateIdentifier = nil
+        incompatibleCandidateIdentifiers.removeAll()
+        updateDisplay(snapshot)
+        submit?(.findAndBindDisplay)
+    }
+
+    @objc private func confirmOnboardingBind() {
+        guard onboardingPhase == .bind,
+              let snapshot,
+              !Self.isConnecting(snapshot.bleLink),
+              let selectedCandidateIdentifier,
+              !incompatibleCandidateIdentifiers.contains(selectedCandidateIdentifier) else {
+            return
+        }
+        guard snapshot.bindCandidates.contains(where: { $0.identifier == selectedCandidateIdentifier }) else {
+            return
+        }
+        submit?(.bindDisplay(selectedCandidateIdentifier))
+    }
+
+    @objc private func selectOnboardingStyle(_ sender: NSButton) {
+        guard onboardingPhase == .style,
+              let raw = sender.identifier?.rawValue,
+              let style = DisplayStyle(rawValue: raw.replacingOccurrences(of: "onboarding.style.", with: "")) else {
+            return
+        }
+        styleDraft = style
+        if let snapshot {
+            updateContentStyle(snapshot)
+        }
+    }
+
+    @objc private func returnToOnboardingBind() {
+        guard onboardingPhase == .style else { return }
+        onboardingPhase = .returningToBind
+        selectedCandidateIdentifier = nil
+        selectSection(.display)
+        if let snapshot {
+            updateDisplay(snapshot)
+        }
+        submit?(.unbindDisplay)
+    }
+
+    @objc private func completeOnboardingStyle() {
+        guard onboardingPhase == .style,
+              let snapshot,
+              Self.isOnboardingReady(snapshot),
+              snapshot.isPersistenceWritable else {
+            return
+        }
+        onboardingPhase = .awaitingRefresh
+        observedSelectedStyleRefresh = false
+        submit?(.setDisplayStyle(styleDraft))
+        submit?(.refreshNow)
+        updateContentStyle(snapshot)
+    }
+
+    @objc private func openOnboardingOverview() {
+        guard onboardingPhase == .success else { return }
+        onboardingPhase = .inactive
+        observedSelectedStyleRefresh = false
+        selectSection(.overview)
+        if let snapshot {
+            updateContentStyle(snapshot)
+        }
+    }
+
+    @objc private func retryOnboardingBind() {
+        guard onboardingPhase == .failure else { return }
+        onboardingPhase = .bind
+        selectedCandidateIdentifier = nil
+        observedSelectedStyleRefresh = false
+        selectSection(.display)
+        if let snapshot {
+            updateDisplay(snapshot)
+            if snapshot.binding == .bound {
+                submit?(.unbindDisplay)
+            }
+        }
+        submit?(.findAndBindDisplay)
     }
 
     @objc private func showDiagnostics() {

@@ -523,6 +523,417 @@ final class MainWindowControllerTests: XCTestCase {
         XCTAssertEqual(box.command, .refreshNow)
     }
 
+    func testOnboardingMovesThroughBindStyleAndRefreshGatedSuccessInOneWindow() throws {
+        let candidate = BindCandidate(
+            identifier: UUID(uuidString: "12345678-1234-1234-1234-123456789ABC")!,
+            advertisedName: "Desk Ink",
+            rssi: -47
+        )
+        var snapshot = Self.unknownSnapshot
+        snapshot.showsFirstRunDisclosure = true
+        snapshot.shouldPresentSettingsOnLaunch = true
+        snapshot.bleLink = .scanning
+        snapshot.bindCandidates = [candidate]
+        let controller = MainWindowController(snapshot: snapshot)
+        let firstWindow = try XCTUnwrap(controller.hostedWindow)
+        defer { firstWindow.orderOut(nil) }
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+
+        try XCTUnwrap(controller.view(withIdentifier: "settings.firstRun.continue") as? NSButton)
+            .performClick(nil)
+        XCTAssertEqual(controller.selectedSection, .display)
+        XCTAssertTrue(controller.hostedWindow === firstWindow)
+        XCTAssertEqual(box.commands, [.findAndBindDisplay])
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "onboarding.bind.step") as? NSTextField)?.stringValue,
+            "步骤 2/4"
+        )
+
+        let confirm = try XCTUnwrap(
+            controller.view(withIdentifier: "onboarding.bind.confirm") as? NSButton
+        )
+        XCTAssertFalse(confirm.isEnabled)
+        let select = try XCTUnwrap(
+            controller.view(withIdentifier: "onboarding.bind.candidate.9abc") as? NSButton
+        )
+        XCTAssertTrue(select.title.contains("Desk Ink"))
+        XCTAssertTrue(select.title.contains("RSSI -47"))
+        XCTAssertTrue(select.title.contains("9ABC"))
+        XCTAssertFalse(select.title.contains(candidate.identifier.uuidString))
+        select.performClick(nil)
+        XCTAssertEqual(box.commands, [.findAndBindDisplay])
+        XCTAssertTrue(confirm.isEnabled)
+        confirm.performClick(nil)
+        XCTAssertEqual(box.commands, [.findAndBindDisplay, .bindDisplay(candidate.identifier)])
+
+        snapshot.showsFirstRunDisclosure = false
+        snapshot.binding = .bound
+        snapshot.bleLink = .ready
+        snapshot.bindCandidates = []
+        controller.apply(snapshot)
+        XCTAssertEqual(controller.selectedSection, .contentStyle)
+        XCTAssertTrue(controller.hostedWindow === firstWindow)
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "onboarding.style.step") as? NSTextField)?.stringValue,
+            "步骤 3/4"
+        )
+        let activity = try XCTUnwrap(
+            controller.view(withIdentifier: "onboarding.style.activityFocus") as? NSButton
+        )
+        activity.performClick(nil)
+        try XCTUnwrap(controller.view(withIdentifier: "onboarding.style.continue") as? NSButton)
+            .performClick(nil)
+        XCTAssertEqual(
+            box.commands,
+            [.findAndBindDisplay, .bindDisplay(candidate.identifier), .setDisplayStyle(.activityFocus), .refreshNow]
+        )
+
+        snapshot.displayStyle = .activityFocus
+        snapshot.panelTrust = .assumed
+        snapshot.isRefreshActive = true
+        snapshot.inFlightDisplayStyle = .quotaFocus
+        controller.apply(snapshot)
+        snapshot.isRefreshActive = false
+        snapshot.inFlightDisplayStyle = nil
+        controller.apply(snapshot)
+        XCTAssertTrue(
+            try XCTUnwrap(controller.view(withIdentifier: "contentStyle.result")).isHidden,
+            "绑定时启动的旧样式刷新不得完成 onboarding"
+        )
+        snapshot.isRefreshActive = true
+        snapshot.inFlightDisplayStyle = .activityFocus
+        controller.apply(snapshot)
+        snapshot.isRefreshActive = false
+        snapshot.inFlightDisplayStyle = nil
+        controller.apply(snapshot)
+        XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "contentStyle.result")).isHidden)
+        XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "onboarding.result.success")).isHidden)
+        XCTAssertEqual(controller.selectedSection, .contentStyle)
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "sidebar.overview") as? NSButton)?.contentTintColor,
+            .controlAccentColor,
+            "步骤 4 只高亮概览，不能在 CTA 前切换实际内容"
+        )
+        XCTAssertTrue(controller.hostedWindow === firstWindow)
+        try XCTUnwrap(controller.view(withIdentifier: "onboarding.result.openOverview") as? NSButton)
+            .performClick(nil)
+        XCTAssertEqual(controller.selectedSection, .overview)
+    }
+
+    func testPrivacyOnboardingBlocksSidebarBypassAndPublicFindUsesWizardTransition() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.showsFirstRunDisclosure = true
+        snapshot.bleLink = .scanning
+        let controller = MainWindowController(snapshot: snapshot)
+        defer { controller.hostedWindow?.orderOut(nil) }
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+
+        let overview = try XCTUnwrap(controller.view(withIdentifier: "sidebar.overview") as? NSButton)
+        XCTAssertFalse(overview.isEnabled)
+        overview.performClick(nil)
+        XCTAssertEqual(controller.selectedSection, .settings)
+
+        controller.findAndBindDisplay()
+        XCTAssertEqual(controller.selectedSection, .display)
+        XCTAssertEqual(box.commands, [.findAndBindDisplay])
+        XCTAssertNotNil(controller.view(withIdentifier: "onboarding.bind.step"))
+        XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "sidebar.settings") as? NSButton).isEnabled)
+    }
+
+    func testReturningToBindWaitsForUnboundBeforeScanningAndDoesNotBounceOnOldReadySnapshot() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.showsFirstRunDisclosure = true
+        snapshot.bleLink = .scanning
+        let controller = MainWindowController(snapshot: snapshot)
+        defer { controller.hostedWindow?.orderOut(nil) }
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+        try XCTUnwrap(controller.view(withIdentifier: "settings.firstRun.continue") as? NSButton)
+            .performClick(nil)
+
+        snapshot.showsFirstRunDisclosure = false
+        snapshot.binding = .bound
+        snapshot.bleLink = .ready
+        controller.apply(snapshot)
+        try XCTUnwrap(controller.view(withIdentifier: "onboarding.style.back") as? NSButton).performClick(nil)
+        XCTAssertEqual(box.commands, [.findAndBindDisplay, .unbindDisplay])
+
+        controller.apply(snapshot)
+        XCTAssertEqual(controller.selectedSection, .display)
+        XCTAssertEqual(box.commands, [.findAndBindDisplay, .unbindDisplay])
+        XCTAssertFalse(
+            try XCTUnwrap(controller.view(withIdentifier: "onboarding.bind.rescan") as? NSButton).isEnabled
+        )
+
+        snapshot.binding = .unbound
+        snapshot.bleLink = .scanning
+        controller.apply(snapshot)
+        XCTAssertEqual(controller.selectedSection, .display)
+        XCTAssertEqual(box.commands, [.findAndBindDisplay, .unbindDisplay, .findAndBindDisplay])
+    }
+
+    func testOnboardingStyleDisablesRefreshWithoutReadyWritableBindingAndFailsOnDisconnect() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.showsFirstRunDisclosure = true
+        snapshot.bleLink = .scanning
+        let controller = MainWindowController(snapshot: snapshot)
+        defer { controller.hostedWindow?.orderOut(nil) }
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+        try XCTUnwrap(controller.view(withIdentifier: "settings.firstRun.continue") as? NSButton)
+            .performClick(nil)
+
+        snapshot.showsFirstRunDisclosure = false
+        snapshot.binding = .bound
+        snapshot.bleLink = .ready
+        snapshot.isPersistenceWritable = false
+        controller.apply(snapshot)
+        let continueButton = try XCTUnwrap(
+            controller.view(withIdentifier: "onboarding.style.continue") as? NSButton
+        )
+        XCTAssertFalse(continueButton.isEnabled)
+        continueButton.performClick(nil)
+        XCTAssertEqual(box.commands, [.findAndBindDisplay])
+
+        snapshot.isPersistenceWritable = true
+        controller.apply(snapshot)
+        XCTAssertTrue(continueButton.isEnabled)
+        continueButton.performClick(nil)
+        XCTAssertEqual(box.commands, [.findAndBindDisplay, .setDisplayStyle(.quotaFocus), .refreshNow])
+        XCTAssertFalse(continueButton.isEnabled)
+
+        snapshot.bleLink = .disconnected
+        snapshot.panelTrust = .invalid
+        controller.apply(snapshot)
+        XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "onboarding.result.failure")).isHidden)
+        XCTAssertTrue(
+            try XCTUnwrap(controller.view(withIdentifier: "contentStyle.onboarding")).isHidden,
+            "失联后不得永久停在正在写入状态"
+        )
+    }
+
+    func testOnboardingBindSelectionWaitsForConfirmationAndSurfacesRecoveryStates() throws {
+        let candidate = BindCandidate(
+            identifier: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!,
+            advertisedName: "Shelf",
+            rssi: -61
+        )
+        var snapshot = Self.unknownSnapshot
+        snapshot.showsFirstRunDisclosure = true
+        snapshot.bleLink = .scanning
+        snapshot.bindCandidates = [candidate]
+        let controller = MainWindowController(snapshot: snapshot)
+        defer { controller.hostedWindow?.orderOut(nil) }
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+        try XCTUnwrap(controller.view(withIdentifier: "settings.firstRun.continue") as? NSButton)
+            .performClick(nil)
+
+        try XCTUnwrap(controller.view(withIdentifier: "onboarding.bind.candidate.eeee") as? NSButton)
+            .performClick(nil)
+        snapshot.bleLink = .connecting
+        controller.apply(snapshot)
+        XCTAssertFalse(
+            try XCTUnwrap(controller.view(withIdentifier: "onboarding.bind.candidate.eeee") as? NSButton)
+                .isEnabled
+        )
+        XCTAssertFalse(
+            try XCTUnwrap(controller.view(withIdentifier: "onboarding.bind.rescan") as? NSButton).isEnabled
+        )
+
+        snapshot.bleLink = .unbound
+        snapshot.lastBLEClassification = .firmwareIncompatible
+        controller.apply(snapshot)
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "onboarding.bind.status") as? NSTextField)?.stringValue,
+            "显示器固件不兼容"
+        )
+        let incompatibleCandidate = try XCTUnwrap(
+            controller.view(withIdentifier: "onboarding.bind.candidate.eeee") as? NSButton
+        )
+        XCTAssertFalse(incompatibleCandidate.isEnabled)
+        XCTAssertFalse(
+            try XCTUnwrap(controller.view(withIdentifier: "onboarding.bind.confirm") as? NSButton).isEnabled
+        )
+        incompatibleCandidate.performClick(nil)
+        try XCTUnwrap(controller.view(withIdentifier: "onboarding.bind.confirm") as? NSButton).performClick(nil)
+        XCTAssertEqual(box.commands, [.findAndBindDisplay])
+        let rescan = try XCTUnwrap(controller.view(withIdentifier: "onboarding.bind.rescan") as? NSButton)
+        XCTAssertTrue(rescan.isEnabled)
+        rescan.performClick(nil)
+        XCTAssertEqual(box.commands, [.findAndBindDisplay, .findAndBindDisplay])
+    }
+
+    func testFirmwareIncompatibilityOnlyDisablesTheCandidateThatFailedValidation() throws {
+        let incompatible = BindCandidate(
+            identifier: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEE0001")!,
+            advertisedName: "Old firmware",
+            rssi: -64
+        )
+        let compatible = BindCandidate(
+            identifier: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEE0002")!,
+            advertisedName: "Current firmware",
+            rssi: -48
+        )
+        var snapshot = Self.unknownSnapshot
+        snapshot.showsFirstRunDisclosure = true
+        snapshot.bleLink = .scanning
+        snapshot.bindCandidates = [incompatible, compatible]
+        let controller = MainWindowController(snapshot: snapshot)
+        defer { controller.hostedWindow?.orderOut(nil) }
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+        try XCTUnwrap(controller.view(withIdentifier: "settings.firstRun.continue") as? NSButton)
+            .performClick(nil)
+
+        try XCTUnwrap(controller.view(withIdentifier: "onboarding.bind.candidate.0001") as? NSButton)
+            .performClick(nil)
+        snapshot.bleLink = .unbound
+        snapshot.lastBLEClassification = .firmwareIncompatible
+        controller.apply(snapshot)
+
+        XCTAssertFalse(
+            try XCTUnwrap(controller.view(withIdentifier: "onboarding.bind.candidate.0001") as? NSButton)
+                .isEnabled
+        )
+        let compatibleButton = try XCTUnwrap(
+            controller.view(withIdentifier: "onboarding.bind.candidate.0002") as? NSButton
+        )
+        XCTAssertTrue(compatibleButton.isEnabled)
+        compatibleButton.performClick(nil)
+        try XCTUnwrap(controller.view(withIdentifier: "onboarding.bind.confirm") as? NSButton).performClick(nil)
+        XCTAssertEqual(box.commands, [.findAndBindDisplay, .bindDisplay(compatible.identifier)])
+    }
+
+    func testOnboardingBindClearsSelectionWhenCandidatesChangeAndShowsEmptyBluetoothFailures() throws {
+        let first = BindCandidate(
+            identifier: UUID(uuidString: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")!,
+            advertisedName: "First",
+            rssi: -50
+        )
+        let second = BindCandidate(
+            identifier: UUID(uuidString: "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")!,
+            advertisedName: "Second",
+            rssi: -55
+        )
+        var snapshot = Self.unknownSnapshot
+        snapshot.showsFirstRunDisclosure = true
+        snapshot.bleLink = .scanning
+        snapshot.bindCandidates = [first]
+        let controller = MainWindowController(snapshot: snapshot)
+        defer { controller.hostedWindow?.orderOut(nil) }
+        try XCTUnwrap(controller.view(withIdentifier: "settings.firstRun.continue") as? NSButton)
+            .performClick(nil)
+        try XCTUnwrap(controller.view(withIdentifier: "onboarding.bind.candidate.aaaa") as? NSButton)
+            .performClick(nil)
+        XCTAssertTrue(
+            try XCTUnwrap(controller.view(withIdentifier: "onboarding.bind.confirm") as? NSButton).isEnabled
+        )
+
+        snapshot.bindCandidates = [first, second]
+        controller.apply(snapshot)
+        XCTAssertFalse(
+            try XCTUnwrap(controller.view(withIdentifier: "onboarding.bind.confirm") as? NSButton).isEnabled
+        )
+
+        snapshot.bindCandidates = []
+        controller.apply(snapshot)
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "onboarding.bind.status") as? NSTextField)?.stringValue,
+            "正在扫描显示器…"
+        )
+        snapshot.bleLink = .unavailable
+        snapshot.lastBLEClassification = .bluetoothUnauthorized
+        controller.apply(snapshot)
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "onboarding.bind.status") as? NSTextField)?.stringValue,
+            "蓝牙未授权"
+        )
+    }
+
+    func testOnboardingStylePreviewChangesLocallyAndFailureRestartsBinding() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.showsFirstRunDisclosure = true
+        let controller = MainWindowController(snapshot: snapshot)
+        defer { controller.hostedWindow?.orderOut(nil) }
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+        try XCTUnwrap(controller.view(withIdentifier: "settings.firstRun.continue") as? NSButton)
+            .performClick(nil)
+
+        snapshot.showsFirstRunDisclosure = false
+        snapshot.binding = .bound
+        snapshot.bleLink = .ready
+        snapshot.boundDisplayName = "Desk Ink"
+        snapshot.previewInput = DisplayFrameFixtures.input()
+        controller.apply(snapshot)
+        let preview = try XCTUnwrap(controller.view(withIdentifier: "onboarding.style.preview") as? NSImageView)
+        let quota = try XCTUnwrap(preview.image?.tiffRepresentation)
+        try XCTUnwrap(controller.view(withIdentifier: "onboarding.style.balanced") as? NSButton)
+            .performClick(nil)
+        XCTAssertNotEqual(preview.image?.tiffRepresentation, quota)
+        XCTAssertEqual(box.commands, [.findAndBindDisplay])
+
+        try XCTUnwrap(controller.view(withIdentifier: "onboarding.style.continue") as? NSButton)
+            .performClick(nil)
+        snapshot.displayStyle = .balanced
+        snapshot.isRefreshActive = true
+        controller.apply(snapshot)
+        snapshot.isRefreshActive = false
+        snapshot.panelTrust = .invalid
+        controller.apply(snapshot)
+        XCTAssertFalse(
+            try XCTUnwrap(controller.view(withIdentifier: "onboarding.result.failure")).isHidden
+        )
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "onboarding.result.failure.boundDisplay") as? NSTextField)?.stringValue,
+            "Bound Display: Desk Ink"
+        )
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "onboarding.result.failure.panelTrust") as? NSTextField)?.stringValue,
+            "Panel Trust invalid"
+        )
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "onboarding.result.failure.epdResult") as? NSTextField)?.stringValue,
+            "Initial frame not completed"
+        )
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "onboarding.result.failure.epdResult") as? NSTextField)?.accessibilityLabel(),
+            "Initial frame not completed"
+        )
+        snapshot.bleLink = .disconnected
+        controller.apply(snapshot)
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "onboarding.result.failure.epdResult") as? NSTextField)?.stringValue,
+            "Display unavailable"
+        )
+        snapshot.binding = .unbound
+        snapshot.bleLink = .unbound
+        snapshot.boundDisplayName = nil
+        controller.apply(snapshot)
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "onboarding.result.failure.boundDisplay") as? NSTextField)?.stringValue,
+            "Bound Display: 未建立"
+        )
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "onboarding.result.failure.epdResult") as? NSTextField)?.stringValue,
+            "Display not bound"
+        )
+        snapshot.binding = .bound
+        snapshot.bleLink = .ready
+        snapshot.boundDisplayName = "Desk Ink"
+        controller.apply(snapshot)
+        try XCTUnwrap(controller.view(withIdentifier: "onboarding.result.retryBind") as? NSButton)
+            .performClick(nil)
+        XCTAssertEqual(controller.selectedSection, .display)
+        XCTAssertEqual(
+            box.commands,
+            [.findAndBindDisplay, .setDisplayStyle(.balanced), .refreshNow, .unbindDisplay, .findAndBindDisplay]
+        )
+    }
+
     private static var unknownSnapshot: RuntimeSnapshot {
         RuntimeSnapshot(
             statusSummary: "— · Local activity unknown",

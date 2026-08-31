@@ -33,6 +33,8 @@ struct RuntimeSnapshot: Sendable, Equatable {
     var localActivity: LocalActivityObservation = .unknown
     var previewInput: DisplayFrameInput? = nil
     var isRefreshActive: Bool = false
+    var boundDisplayName: String? = nil
+    var inFlightDisplayStyle: DisplayStyle? = nil
 }
 
 enum LaunchRuntimeIsolation {
@@ -668,7 +670,9 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
                 || automaticRefreshPending
                 || inFlightManualRequest
                 || queuedManualAfterTransfer
-                || queuedAutomaticAfterTransfer
+                || queuedAutomaticAfterTransfer,
+            boundDisplayName: productState.boundDisplay?.displayName,
+            inFlightDisplayStyle: compositionSession.inFlightInput?.preferences.displayStyle
         )
     }
 

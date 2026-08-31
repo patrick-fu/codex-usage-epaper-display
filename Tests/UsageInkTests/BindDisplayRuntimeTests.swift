@@ -41,6 +41,7 @@ final class BindDisplayRuntimeTests: XCTestCase {
         XCTAssertEqual(snapshot.bleLink, .ready)
         XCTAssertTrue(snapshot.hasReadyWakeupConfiguration)
         XCTAssertEqual(snapshot.panelTrust, .invalid)
+        XCTAssertEqual(snapshot.boundDisplayName, "UsageInk-Desk")
 
         switch PersistenceStore(root: harness.root).load() {
         case .loaded(let state):
