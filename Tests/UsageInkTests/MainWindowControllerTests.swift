@@ -1619,10 +1619,22 @@ final class MainWindowControllerTests: XCTestCase {
             .performClick(nil)
         XCTAssertEqual(
             box.commands,
-            [.findAndBindDisplay, .bindDisplay(candidate.identifier), .setDisplayStyle(.activityFocus), .refreshNow]
+            [.findAndBindDisplay, .bindDisplay(candidate.identifier), .setDisplayStyle(.activityFocus)]
         )
 
+        snapshot.preferences.displayStyle = .activityFocus
         snapshot.displayStyle = .activityFocus
+        controller.apply(snapshot)
+        XCTAssertEqual(
+            box.commands,
+            [
+                .findAndBindDisplay,
+                .bindDisplay(candidate.identifier),
+                .setDisplayStyle(.activityFocus),
+                .refreshNow,
+            ]
+        )
+
         snapshot.panelTrust = .assumed
         snapshot.isRefreshActive = true
         snapshot.inFlightDisplayStyle = .quotaFocus
@@ -1652,6 +1664,184 @@ final class MainWindowControllerTests: XCTestCase {
         try XCTUnwrap(controller.view(withIdentifier: "onboarding.result.openOverview") as? NSButton)
             .performClick(nil)
         XCTAssertEqual(controller.selectedSection, .overview)
+    }
+
+    func testOnboardingStyleSaveFailureStaysVisibleAndRetryableWithoutRefreshing() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.showsFirstRunDisclosure = true
+        snapshot.bleLink = .scanning
+        let controller = MainWindowController(snapshot: snapshot)
+        defer { controller.hostedWindow?.orderOut(nil) }
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+
+        try XCTUnwrap(controller.view(withIdentifier: "settings.firstRun.continue") as? NSButton)
+            .performClick(nil)
+        snapshot.showsFirstRunDisclosure = false
+        snapshot.binding = .bound
+        snapshot.bleLink = .ready
+        snapshot.previewInput = DisplayFrameFixtures.input()
+        controller.apply(snapshot)
+
+        let activity = try XCTUnwrap(
+            controller.view(withIdentifier: "onboarding.style.activityFocus") as? NSButton
+        )
+        let continueButton = try XCTUnwrap(
+            controller.view(withIdentifier: "onboarding.style.continue") as? NSButton
+        )
+        activity.performClick(nil)
+        continueButton.performClick(nil)
+        XCTAssertEqual(box.commands, [.findAndBindDisplay, .setDisplayStyle(.activityFocus)])
+        XCTAssertFalse(activity.isEnabled)
+        XCTAssertFalse(
+            try XCTUnwrap(controller.view(withIdentifier: "onboarding.style.back") as? NSButton).isEnabled
+        )
+        XCTAssertFalse(continueButton.isEnabled)
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "onboarding.style.working") as? NSTextField)?.stringValue,
+            "正在保存所选样式…"
+        )
+
+        snapshot.storageClassification = .stateWriteFailed
+        controller.apply(snapshot)
+        let error = try XCTUnwrap(
+            controller.view(withIdentifier: "onboarding.style.error") as? NSTextField
+        )
+        XCTAssertFalse(error.isHidden)
+        XCTAssertTrue(error.stringValue.contains("could not save settings"))
+        XCTAssertTrue(error.stringValue.contains("无法保存设置"))
+        XCTAssertEqual(activity.state, .on, "保存失败后必须保留本地 styleDraft")
+        XCTAssertFalse(
+            try XCTUnwrap(controller.view(withIdentifier: "contentStyle.onboarding")).isHidden
+        )
+        XCTAssertTrue(try XCTUnwrap(controller.view(withIdentifier: "contentStyle.result")).isHidden)
+        XCTAssertEqual(continueButton.title, "重试保存并完成绑定")
+        XCTAssertTrue(continueButton.isEnabled)
+        XCTAssertEqual(box.commands, [.findAndBindDisplay, .setDisplayStyle(.activityFocus)])
+
+        snapshot.storageClassification = nil
+        controller.apply(snapshot)
+        XCTAssertFalse(error.isHidden, "classification 清除不能自动丢失本次失败")
+        XCTAssertTrue(error.stringValue.contains("无法保存设置"))
+        XCTAssertEqual(box.commands, [.findAndBindDisplay, .setDisplayStyle(.activityFocus)])
+
+        continueButton.performClick(nil)
+        XCTAssertEqual(
+            box.commands,
+            [.findAndBindDisplay, .setDisplayStyle(.activityFocus), .setDisplayStyle(.activityFocus)]
+        )
+        XCTAssertTrue(error.isHidden, "重新发起保存应清除旧失败提示")
+
+        snapshot.preferences.displayStyle = .activityFocus
+        snapshot.displayStyle = .activityFocus
+        snapshot.isRefreshActive = true
+        snapshot.inFlightDisplayStyle = .activityFocus
+        snapshot.panelTrust = .assumed
+        controller.apply(snapshot)
+        XCTAssertEqual(
+            box.commands,
+            [
+                .findAndBindDisplay,
+                .setDisplayStyle(.activityFocus),
+                .setDisplayStyle(.activityFocus),
+                .refreshNow,
+            ]
+        )
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "onboarding.style.working") as? NSTextField)?.stringValue,
+            "正在写入首个完整电子纸帧…"
+        )
+        XCTAssertFalse(activity.isEnabled)
+        XCTAssertFalse(
+            try XCTUnwrap(controller.view(withIdentifier: "onboarding.style.back") as? NSButton).isEnabled
+        )
+        XCTAssertFalse(continueButton.isEnabled)
+        snapshot.storageClassification = .stateWriteFailed
+        controller.apply(snapshot)
+        XCTAssertTrue(error.isHidden, "进入首帧阶段后，存储分类不得倒灌为样式保存失败")
+        XCTAssertEqual(box.commands.filter { $0 == .refreshNow }.count, 1)
+        snapshot.isRefreshActive = false
+        snapshot.inFlightDisplayStyle = nil
+        controller.apply(snapshot)
+        XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "onboarding.result.success")).isHidden)
+    }
+
+    func testOnboardingStateWriteFailureCannotMasqueradeAsStyleSaveAck() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.showsFirstRunDisclosure = true
+        snapshot.bleLink = .scanning
+        let controller = MainWindowController(snapshot: snapshot)
+        defer { controller.hostedWindow?.orderOut(nil) }
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+
+        try XCTUnwrap(controller.view(withIdentifier: "settings.firstRun.continue") as? NSButton)
+            .performClick(nil)
+        snapshot.showsFirstRunDisclosure = false
+        snapshot.binding = .bound
+        snapshot.bleLink = .ready
+        controller.apply(snapshot)
+        try XCTUnwrap(controller.view(withIdentifier: "onboarding.style.activityFocus") as? NSButton)
+            .performClick(nil)
+        try XCTUnwrap(controller.view(withIdentifier: "onboarding.style.continue") as? NSButton)
+            .performClick(nil)
+
+        snapshot.preferences.displayStyle = .activityFocus
+        snapshot.storageClassification = .stateWriteFailed
+        controller.apply(snapshot)
+        XCTAssertEqual(box.commands, [.findAndBindDisplay, .setDisplayStyle(.activityFocus)])
+        XCTAssertFalse(
+            try XCTUnwrap(controller.view(withIdentifier: "onboarding.style.error") as? NSTextField).isHidden
+        )
+        XCTAssertTrue(
+            try XCTUnwrap(controller.view(withIdentifier: "onboarding.style.continue") as? NSButton).isEnabled
+        )
+        XCTAssertTrue(try XCTUnwrap(controller.view(withIdentifier: "contentStyle.result")).isHidden)
+        try XCTUnwrap(controller.view(withIdentifier: "onboarding.style.balanced") as? NSButton)
+            .performClick(nil)
+        XCTAssertTrue(
+            try XCTUnwrap(controller.view(withIdentifier: "onboarding.style.error") as? NSTextField).isHidden,
+            "选择新样式应清除旧失败提示"
+        )
+    }
+
+    func testOnboardingReadonlyStyleSaveReturnsToStyleWithVersionCopyAndNoRefresh() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.showsFirstRunDisclosure = true
+        snapshot.bleLink = .scanning
+        let controller = MainWindowController(snapshot: snapshot)
+        defer { controller.hostedWindow?.orderOut(nil) }
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+
+        try XCTUnwrap(controller.view(withIdentifier: "settings.firstRun.continue") as? NSButton)
+            .performClick(nil)
+        snapshot.showsFirstRunDisclosure = false
+        snapshot.binding = .bound
+        snapshot.bleLink = .ready
+        controller.apply(snapshot)
+        let continueButton = try XCTUnwrap(
+            controller.view(withIdentifier: "onboarding.style.continue") as? NSButton
+        )
+        continueButton.performClick(nil)
+
+        snapshot.isPersistenceWritable = false
+        snapshot.storageClassification = .stateVersionUnsupported
+        controller.apply(snapshot)
+        let error = try XCTUnwrap(
+            controller.view(withIdentifier: "onboarding.style.error") as? NSTextField
+        )
+        XCTAssertFalse(error.isHidden)
+        XCTAssertTrue(error.stringValue.contains("newer unsupported schema"))
+        XCTAssertTrue(error.stringValue.contains("更新的不受支持的结构"))
+        XCTAssertFalse(continueButton.isEnabled)
+        XCTAssertFalse(
+            try XCTUnwrap(controller.view(withIdentifier: "contentStyle.onboarding")).isHidden
+        )
+        XCTAssertTrue(try XCTUnwrap(controller.view(withIdentifier: "contentStyle.result")).isHidden)
+        XCTAssertEqual(box.commands, [.findAndBindDisplay, .setDisplayStyle(.quotaFocus)])
+        continueButton.performClick(nil)
+        XCTAssertEqual(box.commands, [.findAndBindDisplay, .setDisplayStyle(.quotaFocus)])
     }
 
     func testPrivacyOnboardingBlocksSidebarBypassAndPublicFindUsesWizardTransition() throws {
@@ -1734,7 +1924,7 @@ final class MainWindowControllerTests: XCTestCase {
         controller.apply(snapshot)
         XCTAssertTrue(continueButton.isEnabled)
         continueButton.performClick(nil)
-        XCTAssertEqual(box.commands, [.findAndBindDisplay, .setDisplayStyle(.quotaFocus), .refreshNow])
+        XCTAssertEqual(box.commands, [.findAndBindDisplay, .setDisplayStyle(.quotaFocus)])
         XCTAssertFalse(continueButton.isEnabled)
 
         snapshot.bleLink = .disconnected
@@ -1911,6 +2101,7 @@ final class MainWindowControllerTests: XCTestCase {
 
         try XCTUnwrap(controller.view(withIdentifier: "onboarding.style.continue") as? NSButton)
             .performClick(nil)
+        snapshot.preferences.displayStyle = .balanced
         snapshot.displayStyle = .balanced
         snapshot.isRefreshActive = true
         controller.apply(snapshot)

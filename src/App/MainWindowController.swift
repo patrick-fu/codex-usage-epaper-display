@@ -59,6 +59,7 @@ private enum OnboardingPhase: Equatable {
     case bind
     case returningToBind
     case style
+    case awaitingStyleSave
     case awaitingRefresh
     case success
     case failure
@@ -79,6 +80,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         case bluetoothSettings
     }
 
+    private struct OnboardingStyleSaveFailure {
+        let classification: StorageClassification?
+        let bilingualCopy: String
+    }
+
     private(set) var selectedSection: MainWindowSection = .overview
     private let sidebarStack = NSStackView()
     private let contentContainer = NSView()
@@ -93,6 +99,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var incompatibleCandidateIdentifiers: Set<UUID> = []
     private var wasFirmwareIncompatible = false
     private var styleDraft: DisplayStyle = .quotaFocus
+    private var onboardingStyleSaveFailure: OnboardingStyleSaveFailure?
     private var observedSelectedStyleRefresh = false
     private let displayPage: DisplayPageController
     private let contentStylePage = ContentStylePageController()
@@ -225,6 +232,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private func advanceOnboarding(with snapshot: RuntimeSnapshot) {
         if onboardingPhase == .inactive, snapshot.showsFirstRunDisclosure {
             onboardingPhase = .privacy
+            onboardingStyleSaveFailure = nil
             selectSection(.settings)
         }
         switch onboardingPhase {
@@ -236,11 +244,33 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .bind where snapshot.binding == .bound && snapshot.bleLink == .ready:
             onboardingPhase = .style
             styleDraft = .quotaFocus
+            onboardingStyleSaveFailure = nil
             selectedCandidateIdentifier = nil
             selectSection(.contentStyle)
         case .style where Self.hasLostOnboardingBinding(snapshot):
+            onboardingStyleSaveFailure = nil
             onboardingPhase = .failure
             selectSection(.contentStyle)
+        case .awaitingStyleSave:
+            guard !Self.hasLostOnboardingBinding(snapshot) else {
+                onboardingStyleSaveFailure = nil
+                onboardingPhase = .failure
+                selectSection(.contentStyle)
+                return
+            }
+            if let failure = Self.onboardingStyleSaveFailure(for: snapshot) {
+                onboardingStyleSaveFailure = failure
+                onboardingPhase = .style
+                selectSection(.contentStyle)
+                return
+            }
+            guard snapshot.preferences.displayStyle == styleDraft else { return }
+            onboardingStyleSaveFailure = nil
+            onboardingPhase = .awaitingRefresh
+            observedSelectedStyleRefresh = snapshot.isRefreshActive
+                && (snapshot.inFlightDisplayStyle == nil || snapshot.inFlightDisplayStyle == styleDraft)
+            selectSection(.contentStyle)
+            submit?(.refreshNow)
         case .awaitingRefresh:
             guard !Self.hasLostOnboardingBinding(snapshot) else {
                 onboardingPhase = .failure
@@ -281,6 +311,32 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private static func isOnboardingReady(_ snapshot: RuntimeSnapshot) -> Bool {
         snapshot.binding == .bound && snapshot.bleLink == .ready
+    }
+
+    private static func onboardingStyleSaveFailure(
+        for snapshot: RuntimeSnapshot
+    ) -> OnboardingStyleSaveFailure? {
+        if snapshot.storageClassification == .stateWriteFailed {
+            return OnboardingStyleSaveFailure(
+                classification: .stateWriteFailed,
+                bilingualCopy: StorageStatusCopy.bilingual(for: .stateWriteFailed) ?? ""
+            )
+        }
+        guard !snapshot.isPersistenceWritable else { return nil }
+        if snapshot.storageClassification == .stateVersionUnsupported {
+            return OnboardingStyleSaveFailure(
+                classification: .stateVersionUnsupported,
+                bilingualCopy: StorageStatusCopy.bilingual(for: .stateVersionUnsupported) ?? ""
+            )
+        }
+        return OnboardingStyleSaveFailure(
+            classification: snapshot.storageClassification,
+            bilingualCopy: """
+            UsageInk settings are read-only and cannot be saved right now.
+
+            UsageInk 设置当前为只读，暂时无法保存。
+            """
+        )
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -492,6 +548,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         working.identifier = NSUserInterfaceItemIdentifier("onboarding.style.working")
         working.textColor = .secondaryLabelColor
         working.translatesAutoresizingMaskIntoConstraints = false
+        let error = NSTextField(wrappingLabelWithString: "")
+        error.identifier = NSUserInterfaceItemIdentifier("onboarding.style.error")
+        error.setAccessibilityIdentifier("onboarding.style.error")
+        error.textColor = .systemOrange
+        error.maximumNumberOfLines = 0
+        error.isHidden = true
+        error.translatesAutoresizingMaskIntoConstraints = false
         let back = NSButton(title: "返回绑定", target: self, action: #selector(returnToOnboardingBind))
         back.identifier = NSUserInterfaceItemIdentifier("onboarding.style.back")
         back.bezelStyle = .rounded
@@ -516,6 +579,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         view.addSubview(previewLabel)
         view.addSubview(preview)
         view.addSubview(working)
+        view.addSubview(error)
         view.addSubview(actions)
         NSLayoutConstraint.activate([
             step.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 30),
@@ -525,7 +589,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             detail.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 12),
             detail.leadingAnchor.constraint(equalTo: title.leadingAnchor),
             detail.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -32),
-            cards.topAnchor.constraint(equalTo: detail.bottomAnchor, constant: 18),
+            error.topAnchor.constraint(equalTo: detail.bottomAnchor, constant: 12),
+            error.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            error.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -32),
+            cards.topAnchor.constraint(equalTo: error.bottomAnchor, constant: 14),
             cards.leadingAnchor.constraint(equalTo: title.leadingAnchor),
             cards.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -32),
             previewLabel.topAnchor.constraint(equalTo: cards.bottomAnchor, constant: 20),
@@ -1036,7 +1103,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private func updateContentStyle(_ snapshot: RuntimeSnapshot) {
         guard let contentStyle = sectionViews[.contentStyle] else { return }
-        let showsStyle = onboardingPhase == .style || onboardingPhase == .awaitingRefresh
+        let showsStyle = onboardingPhase == .style
+            || onboardingPhase == .awaitingStyleSave
+            || onboardingPhase == .awaitingRefresh
         let showsResult = onboardingPhase == .success || onboardingPhase == .failure
         Self.search(identifier: "contentStyle.regular", from: contentStyle)?.isHidden = showsStyle || showsResult
         Self.search(identifier: "contentStyle.onboarding", from: contentStyle)?.isHidden = !showsStyle
@@ -1054,7 +1123,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func updateOnboardingStyle(_ snapshot: RuntimeSnapshot, view: NSView) {
-        let waiting = onboardingPhase == .awaitingRefresh
+        let waiting = onboardingPhase == .awaitingStyleSave || onboardingPhase == .awaitingRefresh
         let cards = DisplayStyle.allCases.compactMap { style in
             Self.search(identifier: "onboarding.style.\(style.rawValue)", from: view) as? NSButton
         }
@@ -1068,11 +1137,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         (Self.search(identifier: "onboarding.style.back", from: view) as? NSButton)?.isEnabled = !waiting
         let continueButton = Self.search(identifier: "onboarding.style.continue", from: view) as? NSButton
+        continueButton?.title = onboardingStyleSaveFailure == nil
+            ? "继续：完成绑定"
+            : "重试保存并完成绑定"
         continueButton?.isEnabled = onboardingPhase == .style
             && Self.isOnboardingReady(snapshot)
             && snapshot.isPersistenceWritable
         let working = Self.search(identifier: "onboarding.style.working", from: view) as? NSTextField
-        working?.stringValue = waiting ? "正在写入首个完整电子纸帧…" : ""
+        switch onboardingPhase {
+        case .awaitingStyleSave:
+            working?.stringValue = "正在保存所选样式…"
+        case .awaitingRefresh:
+            working?.stringValue = "正在写入首个完整电子纸帧…"
+        default:
+            working?.stringValue = ""
+        }
+        let error = Self.search(identifier: "onboarding.style.error", from: view) as? NSTextField
+        error?.stringValue = onboardingStyleSaveFailure?.bilingualCopy ?? ""
+        error?.isHidden = onboardingPhase != .style || onboardingStyleSaveFailure == nil
         guard let preview = Self.search(identifier: "onboarding.style.preview", from: view) as? NSImageView else {
             return
         }
@@ -1530,7 +1612,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
               let style = DisplayStyle(rawValue: raw.replacingOccurrences(of: "onboarding.style.", with: "")) else {
             return
         }
-        styleDraft = style
+        if style != styleDraft {
+            onboardingStyleSaveFailure = nil
+            styleDraft = style
+        }
         if let snapshot {
             updateContentStyle(snapshot)
         }
@@ -1538,6 +1623,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func returnToOnboardingBind() {
         guard onboardingPhase == .style else { return }
+        onboardingStyleSaveFailure = nil
         onboardingPhase = .returningToBind
         selectedCandidateIdentifier = nil
         selectSection(.display)
@@ -1554,16 +1640,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
               snapshot.isPersistenceWritable else {
             return
         }
-        onboardingPhase = .awaitingRefresh
+        onboardingStyleSaveFailure = nil
+        onboardingPhase = .awaitingStyleSave
         observedSelectedStyleRefresh = false
         submit?(.setDisplayStyle(styleDraft))
-        submit?(.refreshNow)
         updateContentStyle(snapshot)
     }
 
     @objc private func openOnboardingOverview() {
         guard onboardingPhase == .success else { return }
         onboardingPhase = .inactive
+        onboardingStyleSaveFailure = nil
         observedSelectedStyleRefresh = false
         selectSection(.overview)
         if let snapshot {
@@ -1574,6 +1661,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     @objc private func retryOnboardingBind() {
         guard onboardingPhase == .failure else { return }
         onboardingPhase = .bind
+        onboardingStyleSaveFailure = nil
         selectedCandidateIdentifier = nil
         observedSelectedStyleRefresh = false
         selectSection(.display)
