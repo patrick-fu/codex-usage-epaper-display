@@ -94,11 +94,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var wasFirmwareIncompatible = false
     private var styleDraft: DisplayStyle = .quotaFocus
     private var observedSelectedStyleRefresh = false
+    private let displayPage: DisplayPageController
+    private let contentStylePage = ContentStylePageController()
     var submit: ((RuntimeCommand) -> Void)?
     var openBluetoothSettings: (() -> Void)?
 
-    init(snapshot: RuntimeSnapshot? = nil) {
+    init(
+        snapshot: RuntimeSnapshot? = nil,
+        confirmations: ConfirmationPrompting = AlertConfirmationPrompt()
+    ) {
         self.snapshot = snapshot
+        self.displayPage = DisplayPageController(confirmations: confirmations)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1168, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -114,6 +120,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.minSize = NSSize(width: 1080, height: 820)
         super.init(window: window)
         window.delegate = self
+        displayPage.submit = { [weak self] command in self?.submit?(command) }
+        displayPage.openBluetoothSettings = { [weak self] in self?.openBluetoothSettings?() }
+        displayPage.showDiagnostics = { [weak self] in self?.selectSection(.diagnostics) }
+        contentStylePage.submit = { [weak self] command in self?.submit?(command) }
 
         buildSidebar()
         let sections = MainWindowSection.allCases.reduce(into: [:]) { partial, section in
@@ -413,11 +423,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private func makeContentStyle() -> NSView {
         let view = NSView()
         view.identifier = NSUserInterfaceItemIdentifier("section.contentStyle")
-        let regular = makePlaceholder(
-            .contentStyle,
-            message: "内容与样式将在后续切片接入。"
-        )
-        regular.identifier = NSUserInterfaceItemIdentifier("contentStyle.regular")
+        let regular = contentStylePage.rootView
         let onboarding = makeOnboardingStyle()
         onboarding.identifier = NSUserInterfaceItemIdentifier("contentStyle.onboarding")
         let result = makeOnboardingResult()
@@ -761,8 +767,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private func makeDisplay() -> NSView {
         let view = NSView()
         view.identifier = NSUserInterfaceItemIdentifier("section.display")
-        let regular = makeRegularDisplay()
-        regular.identifier = NSUserInterfaceItemIdentifier("display.regular")
+        let regular = displayPage.rootView
         let onboarding = makeOnboardingBind()
         onboarding.identifier = NSUserInterfaceItemIdentifier("display.onboarding")
         view.addSubview(regular)
@@ -776,50 +781,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 child.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             ])
         }
-        return view
-    }
-
-    private func makeRegularDisplay() -> NSView {
-        let view = NSView()
-        let title = NSTextField(labelWithString: MainWindowSection.display.title)
-        title.font = .systemFont(ofSize: 28, weight: .semibold)
-        title.identifier = NSUserInterfaceItemIdentifier("section.display.title")
-        title.translatesAutoresizingMaskIntoConstraints = false
-        let status = NSTextField(wrappingLabelWithString: "加载中")
-        status.identifier = NSUserInterfaceItemIdentifier("display.scan.status")
-        status.setAccessibilityIdentifier("display.scan.status")
-        status.setAccessibilityLabel("显示器扫描状态")
-        status.textColor = .secondaryLabelColor
-        status.translatesAutoresizingMaskIntoConstraints = false
-        let find = NSButton(title: "Find and Bind Display…", target: self, action: #selector(findAndBindDisplay))
-        find.identifier = NSUserInterfaceItemIdentifier("display.action.findAndBind")
-        find.setAccessibilityIdentifier("display.action.findAndBind")
-        find.setAccessibilityLabel("查找并绑定显示器")
-        find.bezelStyle = .rounded
-        find.translatesAutoresizingMaskIntoConstraints = false
-        let candidates = NSStackView()
-        candidates.identifier = NSUserInterfaceItemIdentifier("display.candidates")
-        candidates.setAccessibilityIdentifier("display.candidates")
-        candidates.setAccessibilityLabel("可绑定显示器")
-        candidates.orientation = .vertical
-        candidates.alignment = .leading
-        candidates.spacing = 10
-        candidates.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(title)
-        view.addSubview(status)
-        view.addSubview(find)
-        view.addSubview(candidates)
-        NSLayoutConstraint.activate([
-            title.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 30),
-            title.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 32),
-            status.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 18),
-            status.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            status.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -32),
-            find.topAnchor.constraint(equalTo: status.bottomAnchor, constant: 18),
-            find.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            candidates.topAnchor.constraint(equalTo: find.bottomAnchor, constant: 24),
-            candidates.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-        ])
         return view
     }
 
@@ -1080,7 +1041,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         Self.search(identifier: "contentStyle.regular", from: contentStyle)?.isHidden = showsStyle || showsResult
         Self.search(identifier: "contentStyle.onboarding", from: contentStyle)?.isHidden = !showsStyle
         Self.search(identifier: "contentStyle.result", from: contentStyle)?.isHidden = !showsResult
-        guard showsStyle || showsResult else { return }
+        if !showsStyle && !showsResult {
+            contentStylePage.apply(snapshot)
+            return
+        }
         if let onboarding = Self.search(identifier: "contentStyle.onboarding", from: contentStyle) {
             updateOnboardingStyle(snapshot, view: onboarding)
         }
@@ -1117,13 +1081,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         input.preferences.displayStyle = styleDraft
-        do {
-            let frame = try DisplayFrameComposer.compose(input)
-            preview.image = Self.previewImage(frame: frame)
-            preview.setAccessibilityLabel(Self.previewAccessibilityLabel(input))
-        } catch {
-            preview.image = nil
-        }
+        preview.image = EPDPreviewRenderer.image(for: input)
+        preview.setAccessibilityLabel(EPDPreviewRenderer.accessibilityLabel(for: input))
     }
 
     private func updateOnboardingResult(_ snapshot: RuntimeSnapshot, view: NSView) {
@@ -1160,12 +1119,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
               let input = snapshot.previewInput else {
             return
         }
-        do {
-            preview.image = Self.previewImage(frame: try DisplayFrameComposer.compose(input))
-            preview.setAccessibilityLabel("Display connected preview")
-        } catch {
-            preview.image = nil
-        }
+        preview.image = EPDPreviewRenderer.image(for: input)
+        preview.setAccessibilityLabel("Display connected preview")
     }
 
     private static func failureDisplayName(_ snapshot: RuntimeSnapshot) -> String {
@@ -1196,44 +1151,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             updateOnboardingBind(snapshot, display: display)
             return
         }
-        guard let regular = Self.search(identifier: "display.regular", from: display),
-              let status = Self.search(identifier: "display.scan.status", from: regular) as? NSTextField,
-              let find = Self.search(identifier: "display.action.findAndBind", from: regular) as? NSButton,
-              let candidates = Self.search(identifier: "display.candidates", from: regular) as? NSStackView else {
-            return
-        }
-        find.isEnabled = snapshot.binding == .unbound
-        if let classification = snapshot.lastBLEClassification {
-            status.stringValue = classification.menuText(language: .simplifiedChinese)
-        } else if snapshot.binding == .unbound {
-            status.stringValue = snapshot.bindCandidates.isEmpty
-                ? (snapshot.bleLink == .scanning ? "正在扫描显示器…" : "尚未绑定显示器。")
-                : "请选择要绑定的显示器。"
-        } else if snapshot.bleLink == .ready {
-            status.stringValue = "Bound Display 已就绪。"
-        } else if snapshot.bleLink == .disconnected {
-            status.stringValue = "正在重新连接 Bound Display…"
-        } else {
-            status.stringValue = snapshot.bleLink.menuText(language: .simplifiedChinese) ?? "显示器状态未知。"
-        }
-        for arranged in candidates.arrangedSubviews {
-            candidates.removeArrangedSubview(arranged)
-            arranged.removeFromSuperview()
-        }
-        for candidate in snapshot.bindCandidates {
-            let name = ProductState.sanitizedDisplayName(candidate.advertisedName) ?? "Display"
-            let button = NSButton(
-                title: "\(name) · \(candidate.shortIdentifier) · RSSI \(candidate.rssi)",
-                target: self,
-                action: #selector(bindCandidate(_:))
-            )
-            let identifier = "display.candidate.\(candidate.identifier.uuidString.lowercased())"
-            button.identifier = NSUserInterfaceItemIdentifier(identifier)
-            button.setAccessibilityIdentifier(identifier)
-            button.setAccessibilityLabel("绑定 \(name)，信号 \(candidate.rssi)")
-            button.bezelStyle = .rounded
-            candidates.addArrangedSubview(button)
-        }
+        displayPage.apply(snapshot)
     }
 
     private func updateOnboardingBind(_ snapshot: RuntimeSnapshot, display: NSView) {
@@ -1363,11 +1281,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             setPreview(image: nil, loadingText: "预览加载中…")
             return
         }
-        setPreviewAccessibilityLabel(Self.previewAccessibilityLabel(input))
-        do {
-            let frame = try DisplayFrameComposer.compose(input)
-            setPreview(image: Self.previewImage(frame: frame), loadingText: nil)
-        } catch {
+        setPreviewAccessibilityLabel(EPDPreviewRenderer.accessibilityLabel(for: input))
+        if let image = EPDPreviewRenderer.image(for: input) {
+            setPreview(image: image, loadingText: nil)
+        } else {
             setPreview(image: nil, loadingText: "预览不可用")
         }
     }
@@ -1494,68 +1411,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             || snapshot.lastBLEClassification == .bluetoothUnavailable
     }
 
-    private static func previewAccessibilityLabel(_ input: DisplayFrameInput) -> String {
-        let title = DisplayChromeBuilder.displayedTitle(
-            modules: input.preferences.modules,
-            title: input.preferences.title
-        )
-        let plan: String?
-        let fields: [DisplayField]
-        let footerUpdated: String?
-        let footerStatus: String?
-        let unavailableMark: String?
-        switch input.preferences.displayStyle {
-        case .quotaFocus:
-            let model = QuotaFocusModelBuilder.build(input)
-            plan = model.plan
-            fields = [model.hero].compactMap { $0 } + model.ticker
-            footerUpdated = model.footerUpdated
-            footerStatus = model.footerStatus
-            unavailableMark = model.unavailableMark
-        case .balanced:
-            let model = BalancedModelBuilder.build(input)
-            plan = model.plan
-            fields = model.entries
-            footerUpdated = model.footerUpdated
-            footerStatus = model.footerStatus
-            unavailableMark = model.unavailableMark
-        case .activityFocus:
-            let model = ActivityFocusModelBuilder.build(input)
-            plan = model.plan
-            fields = [model.primary].compactMap { $0 } + model.secondary + model.quotas
-            footerUpdated = model.footerUpdated
-            footerStatus = model.footerStatus
-            unavailableMark = model.unavailableMark
-        }
-
-        var parts = [title]
-        if let plan {
-            parts.append(plan)
-        }
-        parts.append(contentsOf: fields.map(fieldAccessibilityText))
-        if fields.isEmpty, let unavailableMark {
-            parts.append(unavailableMark)
-        }
-        if let footerUpdated {
-            parts.append(footerUpdated)
-        }
-        if let footerStatus {
-            parts.append(footerStatus)
-        }
-        return parts.joined(separator: "，")
-    }
-
-    private static func fieldAccessibilityText(_ field: DisplayField) -> String {
-        var parts = [field.label, field.displayedValue]
-        if let secondaryText = field.secondaryText {
-            parts.append(secondaryText)
-        }
-        if let badge = field.badge {
-            parts.append(badge)
-        }
-        return parts.joined(separator: " ")
-    }
-
     private static func color(_ status: OverviewStatus) -> NSColor {
         switch status {
         case .healthy: return .systemGreen
@@ -1563,52 +1418,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .attention: return .systemOrange
         case .failure: return .systemRed
         }
-    }
-
-    private static func previewImage(frame: DisplayFrame) -> NSImage? {
-        guard frame.blackPlane.count == PlaneEncoder.planeByteCount,
-              frame.redPlane.count == PlaneEncoder.planeByteCount else {
-            return nil
-        }
-        let black = [UInt8](frame.blackPlane)
-        let red = [UInt8](frame.redPlane)
-        var rgba = [UInt8](repeating: 255, count: PlaneEncoder.width * PlaneEncoder.height * 4)
-        for y in 0..<PlaneEncoder.height {
-            for x in 0..<PlaneEncoder.width {
-                let byteIndex = y * PlaneEncoder.bytesPerRow + x / 8
-                let mask: UInt8 = 1 << (7 - (x % 8))
-                let offset = (y * PlaneEncoder.width + x) * 4
-                let color: (UInt8, UInt8, UInt8)
-                if red[byteIndex] & mask == 0 {
-                    color = (196, 33, 38)
-                } else if black[byteIndex] & mask == 0 {
-                    color = (25, 24, 22)
-                } else {
-                    color = (247, 244, 235)
-                }
-                rgba[offset] = color.0
-                rgba[offset + 1] = color.1
-                rgba[offset + 2] = color.2
-                rgba[offset + 3] = 255
-            }
-        }
-        guard let provider = CGDataProvider(data: Data(rgba) as CFData),
-              let cgImage = CGImage(
-                width: PlaneEncoder.width,
-                height: PlaneEncoder.height,
-                bitsPerComponent: 8,
-                bitsPerPixel: 32,
-                bytesPerRow: PlaneEncoder.width * 4,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
-                provider: provider,
-                decode: nil,
-                shouldInterpolate: false,
-                intent: .defaultIntent
-              ) else {
-            return nil
-        }
-        return NSImage(cgImage: cgImage, size: NSSize(width: PlaneEncoder.width, height: PlaneEncoder.height))
     }
 
     private static func symbol(for section: MainWindowSection) -> String {
@@ -1673,16 +1482,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             updateDisplay(snapshot)
         }
         submit?(.findAndBindDisplay)
-    }
-
-    @objc private func bindCandidate(_ sender: NSButton) {
-        let prefix = "display.candidate."
-        guard let raw = sender.identifier?.rawValue,
-              raw.hasPrefix(prefix),
-              let identifier = UUID(uuidString: String(raw.dropFirst(prefix.count))) else {
-            return
-        }
-        submit?(.bindDisplay(identifier))
     }
 
     @objc private func selectOnboardingCandidate(_ sender: NSButton) {

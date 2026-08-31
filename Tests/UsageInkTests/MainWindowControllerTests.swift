@@ -115,7 +115,7 @@ final class MainWindowControllerTests: XCTestCase {
         )
         let button = try XCTUnwrap(
             controller.view(
-                withIdentifier: "display.candidate.12345678-1234-1234-1234-123456789abc"
+                withIdentifier: "display.candidate.9abc"
             ) as? NSButton
         )
         XCTAssertTrue(button.title.contains("Desk Ink"))
@@ -141,6 +141,511 @@ final class MainWindowControllerTests: XCTestCase {
         XCTAssertEqual(primary.title, "Display Diagnostics")
         primary.performClick(nil)
         XCTAssertEqual(controller.selectedSection, .diagnostics)
+    }
+
+    func testRegularDisplayReadyStateShowsTrustedFactsPreviewAndLegalActions() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.binding = .bound
+        snapshot.bleLink = .ready
+        snapshot.panelTrust = .assumed
+        snapshot.hasReadyWakeupConfiguration = true
+        snapshot.wakeupConfiguration = ReadyWakeupConfiguration(
+            pin: WakeupPin.disabled,
+            sessionGeneration: 9,
+            configDigest: Data([0x01, 0x02])
+        )
+        snapshot.boundDisplayName = "Desk Ink"
+        snapshot.previewInput = DisplayFrameFixtures.input()
+        let controller = MainWindowController(snapshot: snapshot)
+        controller.selectSection(.display)
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "display.headline") as? NSTextField)?.stringValue,
+            "已绑定 · Ready"
+        )
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "display.fact.device") as? NSTextField)?.stringValue,
+            "EPD-nRF5 · 4.2 英寸 · 400×300 · UC8176 BWR"
+        )
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "display.fact.boundName") as? NSTextField)?.stringValue,
+            "Bound Display: Desk Ink"
+        )
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "display.fact.panelTrust") as? NSTextField)?.stringValue,
+            "Panel Trust assumed"
+        )
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "display.epd.preview") as? NSImageView)?.image?.size,
+            NSSize(width: 400, height: 300)
+        )
+        XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "display.notice.ramOnly")).isHidden)
+        let refresh = try XCTUnwrap(controller.view(withIdentifier: "display.action.primary") as? NSButton)
+        XCTAssertEqual(refresh.title, "Refresh Now")
+        XCTAssertTrue(refresh.isEnabled)
+        XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "display.action.unbind")).isHidden)
+        XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "display.action.wakeup")).isHidden)
+        XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "display.action.diagnostics")).isHidden)
+        for (identifier, label) in [
+            ("display.action.primary", "Refresh Now"),
+            ("display.action.unbind", "Unbind…"),
+            ("display.action.wakeup", "配置唤醒引脚…"),
+            ("display.action.diagnostics", "显示器诊断"),
+            ("display.epd.preview", EPDPreviewRenderer.accessibilityLabel(for: snapshot.previewInput!)),
+        ] {
+            let control = try XCTUnwrap(controller.view(withIdentifier: identifier) as? NSView)
+            XCTAssertEqual(control.accessibilityIdentifier(), identifier)
+            XCTAssertEqual(control.accessibilityLabel(), label)
+        }
+
+        refresh.performClick(nil)
+        XCTAssertEqual(box.commands, [.refreshNow])
+
+        snapshot.lastBLEClassification = .bluetoothUnauthorized
+        controller.apply(snapshot)
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "display.headline") as? NSTextField)?.stringValue,
+            "已绑定 · Ready"
+        )
+        XCTAssertEqual(refresh.title, "Refresh Now")
+        XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "display.action.wakeup")).isHidden)
+    }
+
+    func testRegularDisplayMissingPreviewStartsWithAccurateAccessibilityLabel() throws {
+        let controller = MainWindowController(snapshot: Self.unknownSnapshot)
+        controller.selectSection(.display)
+        let preview = try XCTUnwrap(
+            controller.view(withIdentifier: "display.epd.preview") as? NSImageView
+        )
+        XCTAssertNil(preview.image)
+        XCTAssertEqual(preview.accessibilityLabel(), "预览不可用")
+    }
+
+    func testRegularDisplayScanningAndFailureStatesExposeOnlyLegalActions() throws {
+        let candidate = BindCandidate(
+            identifier: UUID(uuidString: "12345678-1234-1234-1234-123456789ABC")!,
+            advertisedName: "Desk Ink",
+            rssi: -47
+        )
+        var snapshot = Self.unknownSnapshot
+        snapshot.bleLink = .scanning
+        snapshot.bindCandidates = [candidate]
+        let prompt = ScriptedMainWindowPrompt()
+        let controller = MainWindowController(snapshot: snapshot, confirmations: prompt)
+        controller.selectSection(.display)
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+
+        let primary = try XCTUnwrap(controller.view(withIdentifier: "display.action.primary") as? NSButton)
+        XCTAssertEqual(primary.title, "Find and Bind")
+        XCTAssertTrue(primary.isEnabled)
+        primary.performClick(nil)
+        let candidateButton = try XCTUnwrap(
+            controller.view(withIdentifier: "display.candidate.9abc") as? NSButton
+        )
+        XCTAssertEqual(candidateButton.title, "Desk Ink · RSSI -47 · 9ABC")
+        XCTAssertFalse(candidateButton.title.contains(candidate.identifier.uuidString))
+        candidateButton.performClick(nil)
+        XCTAssertEqual(box.commands, [.findAndBindDisplay, .bindDisplay(candidate.identifier)])
+
+        snapshot.binding = .bound
+        snapshot.bleLink = .connecting
+        snapshot.bindCandidates = []
+        controller.apply(snapshot)
+        XCTAssertTrue(try XCTUnwrap(controller.view(withIdentifier: "display.action.unbind")).isHidden)
+        XCTAssertTrue(try XCTUnwrap(controller.view(withIdentifier: "display.action.wakeup")).isHidden)
+        XCTAssertFalse(primary.isEnabled)
+
+        snapshot.bleLink = .unavailable
+        snapshot.lastBLEClassification = .bluetoothUnauthorized
+        controller.apply(snapshot)
+        var openCount = 0
+        controller.openBluetoothSettings = { openCount += 1 }
+        XCTAssertEqual(primary.title, "打开系统蓝牙设置")
+        primary.performClick(nil)
+        XCTAssertEqual(openCount, 1)
+        XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "display.action.unbind")).isHidden)
+        XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "display.action.diagnostics")).isHidden)
+    }
+
+    func testRegularDisplayUnbindAndWakeupUseExistingTwoStepConfirmationCommands() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.binding = .bound
+        snapshot.bleLink = .ready
+        snapshot.hasReadyWakeupConfiguration = true
+        snapshot.wakeupConfiguration = ReadyWakeupConfiguration(
+            pin: WakeupPin.disabled,
+            sessionGeneration: 4,
+            configDigest: Data([0xA1])
+        )
+        let prompt = ScriptedMainWindowPrompt()
+        prompt.unbind = true
+        prompt.requestedPin = 12
+        prompt.confirmWakeup = true
+        let controller = MainWindowController(snapshot: snapshot, confirmations: prompt)
+        controller.selectSection(.display)
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+
+        try XCTUnwrap(controller.view(withIdentifier: "display.action.wakeup") as? NSButton).performClick(nil)
+        try XCTUnwrap(controller.view(withIdentifier: "display.action.unbind") as? NSButton).performClick(nil)
+
+        XCTAssertEqual(prompt.requestedCurrentPin, WakeupPin.disabled)
+        XCTAssertEqual(prompt.confirmedFrom, WakeupPin.disabled)
+        XCTAssertEqual(prompt.confirmedTo, 12)
+        XCTAssertEqual(box.commands, [
+            .configureWakeupPin(
+                WakeupPinWriteRequest(pin: 12, sessionGeneration: 4, configDigest: Data([0xA1]))
+            ),
+            .unbindDisplay,
+        ])
+    }
+
+    func testRegularDisplayCancelledAndInvalidDestructiveActionsDoNotSubmitCommands() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.binding = .bound
+        snapshot.bleLink = .ready
+        snapshot.hasReadyWakeupConfiguration = true
+        snapshot.wakeupConfiguration = ReadyWakeupConfiguration(
+            pin: WakeupPin.disabled,
+            sessionGeneration: 4,
+            configDigest: Data([0xA1])
+        )
+
+        let cancelledUnbind = ScriptedMainWindowPrompt()
+        cancelledUnbind.requestedPin = nil
+        let cancelledUnbindController = MainWindowController(snapshot: snapshot, confirmations: cancelledUnbind)
+        cancelledUnbindController.selectSection(.display)
+        let cancelledUnbindCommands = CommandBox()
+        cancelledUnbindController.submit = { cancelledUnbindCommands.commands.append($0) }
+        try XCTUnwrap(
+            cancelledUnbindController.view(withIdentifier: "display.action.unbind") as? NSButton
+        ).performClick(nil)
+        try XCTUnwrap(
+            cancelledUnbindController.view(withIdentifier: "display.action.wakeup") as? NSButton
+        ).performClick(nil)
+        XCTAssertEqual(cancelledUnbindCommands.commands, [])
+
+        let invalidPin = ScriptedMainWindowPrompt()
+        invalidPin.requestedPin = 32
+        invalidPin.confirmWakeup = true
+        let invalidPinController = MainWindowController(snapshot: snapshot, confirmations: invalidPin)
+        invalidPinController.selectSection(.display)
+        let invalidPinCommands = CommandBox()
+        invalidPinController.submit = { invalidPinCommands.commands.append($0) }
+        try XCTUnwrap(
+            invalidPinController.view(withIdentifier: "display.action.wakeup") as? NSButton
+        ).performClick(nil)
+        XCTAssertEqual(invalidPinCommands.commands, [])
+        XCTAssertNil(invalidPin.confirmedTo)
+
+        let cancelledConfirmation = ScriptedMainWindowPrompt()
+        cancelledConfirmation.requestedPin = 12
+        let cancelledConfirmationController = MainWindowController(
+            snapshot: snapshot,
+            confirmations: cancelledConfirmation
+        )
+        cancelledConfirmationController.selectSection(.display)
+        let cancelledConfirmationCommands = CommandBox()
+        cancelledConfirmationController.submit = { cancelledConfirmationCommands.commands.append($0) }
+        try XCTUnwrap(
+            cancelledConfirmationController.view(withIdentifier: "display.action.wakeup") as? NSButton
+        ).performClick(nil)
+        XCTAssertEqual(cancelledConfirmationCommands.commands, [])
+        XCTAssertEqual(cancelledConfirmation.confirmedFrom, WakeupPin.disabled)
+        XCTAssertEqual(cancelledConfirmation.confirmedTo, 12)
+    }
+
+    func testRegularDisplayUnbindLocksActionsUntilTheBindingStateAdvances() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.binding = .bound
+        snapshot.bleLink = .ready
+        snapshot.hasReadyWakeupConfiguration = true
+        snapshot.wakeupConfiguration = ReadyWakeupConfiguration(
+            pin: WakeupPin.disabled,
+            sessionGeneration: 4,
+            configDigest: Data([0xA1])
+        )
+        let prompt = ScriptedMainWindowPrompt()
+        prompt.unbind = true
+        prompt.requestedPin = 12
+        prompt.confirmWakeup = true
+        let controller = MainWindowController(snapshot: snapshot, confirmations: prompt)
+        controller.selectSection(.display)
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+
+        let unbind = try XCTUnwrap(controller.view(withIdentifier: "display.action.unbind") as? NSButton)
+        let wakeup = try XCTUnwrap(controller.view(withIdentifier: "display.action.wakeup") as? NSButton)
+        let primary = try XCTUnwrap(controller.view(withIdentifier: "display.action.primary") as? NSButton)
+        unbind.performClick(nil)
+        wakeup.performClick(nil)
+
+        XCTAssertEqual(box.commands, [.unbindDisplay])
+        XCTAssertFalse(unbind.isEnabled)
+        XCTAssertFalse(wakeup.isEnabled)
+        XCTAssertFalse(primary.isEnabled)
+
+        snapshot.previewInput = DisplayFrameFixtures.input(
+            composedAt: Date(timeIntervalSince1970: 1)
+        )
+        controller.apply(snapshot)
+        XCTAssertFalse(unbind.isEnabled)
+        XCTAssertFalse(wakeup.isEnabled)
+        XCTAssertFalse(primary.isEnabled)
+
+        snapshot.binding = .unbound
+        snapshot.bleLink = .unbound
+        controller.apply(snapshot)
+        XCTAssertTrue(try XCTUnwrap(
+            controller.view(withIdentifier: "display.action.primary") as? NSButton
+        ).isEnabled)
+    }
+
+    func testRegularDisplayTracksEachFirmwareIncompatibleBindingAttempt() throws {
+        let candidateA = BindCandidate(
+            identifier: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEE0001")!,
+            advertisedName: "EPD A",
+            rssi: -47
+        )
+        let candidateB = BindCandidate(
+            identifier: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEE0002")!,
+            advertisedName: "EPD B",
+            rssi: -48
+        )
+        var snapshot = Self.unknownSnapshot
+        snapshot.bleLink = .scanning
+        snapshot.bindCandidates = [candidateA, candidateB]
+        let controller = MainWindowController(snapshot: snapshot)
+        controller.selectSection(.display)
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+
+        let buttonA = try XCTUnwrap(controller.view(withIdentifier: "display.candidate.0001") as? NSButton)
+        buttonA.performClick(nil)
+
+        snapshot.bleLink = .discovering
+        controller.apply(snapshot)
+        snapshot.bleLink = .unbound
+        snapshot.lastBLEClassification = .firmwareIncompatible
+        controller.apply(snapshot)
+        XCTAssertFalse(try XCTUnwrap(
+            controller.view(withIdentifier: "display.candidate.0001") as? NSButton
+        ).isEnabled)
+        var retryButtonB = try XCTUnwrap(
+            controller.view(withIdentifier: "display.candidate.0002") as? NSButton
+        )
+        XCTAssertTrue(retryButtonB.isEnabled)
+
+        retryButtonB.performClick(nil)
+        // A stale terminal snapshot from the previous attempt must not
+        // unlock or attribute firmware incompatibility to B.
+        controller.apply(snapshot)
+        XCTAssertEqual(box.commands, [.bindDisplay(candidateA.identifier), .bindDisplay(candidateB.identifier)])
+        XCTAssertFalse(try XCTUnwrap(
+            controller.view(withIdentifier: "display.candidate.0002") as? NSButton
+        ).isEnabled)
+
+        snapshot.bleLink = .discovering
+        controller.apply(snapshot)
+        snapshot.bleLink = .unbound
+        snapshot.lastBLEClassification = .connectFailed
+        controller.apply(snapshot)
+        XCTAssertTrue(try XCTUnwrap(
+            controller.view(withIdentifier: "display.candidate.0002") as? NSButton
+        ).isEnabled)
+
+        retryButtonB = try XCTUnwrap(
+            controller.view(withIdentifier: "display.candidate.0002") as? NSButton
+        )
+        retryButtonB.performClick(nil)
+        snapshot.bleLink = .discovering
+        controller.apply(snapshot)
+        snapshot.bleLink = .unbound
+        snapshot.lastBLEClassification = .firmwareIncompatible
+        controller.apply(snapshot)
+        XCTAssertFalse(try XCTUnwrap(
+            controller.view(withIdentifier: "display.candidate.0001") as? NSButton
+        ).isEnabled)
+        XCTAssertFalse(try XCTUnwrap(
+            controller.view(withIdentifier: "display.candidate.0002") as? NSButton
+        ).isEnabled)
+    }
+
+    func testRegularDisplayCandidateLockIgnoresUnrelatedUnboundSnapshots() throws {
+        let candidateA = BindCandidate(
+            identifier: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEE0001")!,
+            advertisedName: "EPD A",
+            rssi: -47
+        )
+        let candidateB = BindCandidate(
+            identifier: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEE0002")!,
+            advertisedName: "EPD B",
+            rssi: -48
+        )
+        var snapshot = Self.unknownSnapshot
+        snapshot.bleLink = .scanning
+        snapshot.bindCandidates = [candidateA, candidateB]
+        let controller = MainWindowController(snapshot: snapshot)
+        controller.selectSection(.display)
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+
+        try XCTUnwrap(controller.view(withIdentifier: "display.candidate.0001") as? NSButton)
+            .performClick(nil)
+        snapshot.bleLink = .unbound
+        snapshot.lastBLEClassification = nil
+        controller.apply(snapshot)
+
+        let candidateBButton = try XCTUnwrap(
+            controller.view(withIdentifier: "display.candidate.0002") as? NSButton
+        )
+        XCTAssertFalse(candidateBButton.isEnabled)
+        candidateBButton.performClick(nil)
+        XCTAssertEqual(box.commands, [.bindDisplay(candidateA.identifier)])
+    }
+
+    func testRegularDisplayImmediateUnavailableFailureAcknowledgesCandidateAttempt() throws {
+        let candidateA = BindCandidate(
+            identifier: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEE0001")!,
+            advertisedName: "EPD A",
+            rssi: -47
+        )
+        let candidateB = BindCandidate(
+            identifier: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEE0002")!,
+            advertisedName: "EPD B",
+            rssi: -48
+        )
+        var snapshot = Self.unknownSnapshot
+        snapshot.bleLink = .scanning
+        snapshot.bindCandidates = [candidateA, candidateB]
+        let controller = MainWindowController(snapshot: snapshot)
+        controller.selectSection(.display)
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+
+        try XCTUnwrap(controller.view(withIdentifier: "display.candidate.0001") as? NSButton)
+            .performClick(nil)
+        controller.apply(snapshot) // same stale scanning snapshot remains locked
+        XCTAssertFalse(try XCTUnwrap(
+            controller.view(withIdentifier: "display.candidate.0002") as? NSButton
+        ).isEnabled)
+
+        snapshot.bleLink = .unavailable
+        snapshot.lastBLEClassification = .bluetoothUnauthorized
+        controller.apply(snapshot)
+        let retry = try XCTUnwrap(
+            controller.view(withIdentifier: "display.candidate.0002") as? NSButton
+        )
+        XCTAssertTrue(retry.isEnabled)
+        retry.performClick(nil)
+        XCTAssertEqual(box.commands, [.bindDisplay(candidateA.identifier), .bindDisplay(candidateB.identifier)])
+    }
+
+    func testRegularDisplayCandidateListScrollsAndTruncatesLongNamesAtMinimumWindow() throws {
+        let longName = String(repeating: "墨", count: 64)
+        let candidates = (1...12).map { index in
+            BindCandidate(
+                identifier: UUID(uuidString: String(format: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEE%04X", index))!,
+                advertisedName: index == 1 ? longName : "EPD \(index)",
+                rssi: -40 - index
+            )
+        }
+        var snapshot = Self.unknownSnapshot
+        snapshot.bleLink = .scanning
+        snapshot.bindCandidates = candidates
+        let controller = MainWindowController(snapshot: snapshot)
+        controller.selectSection(.display)
+        let window = try XCTUnwrap(controller.hostedWindow)
+        window.setContentSize(window.contentMinSize)
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        let scroll = try XCTUnwrap(controller.view(withIdentifier: "display.scroll") as? NSScrollView)
+        let document = try XCTUnwrap(scroll.documentView)
+        let button = try XCTUnwrap(controller.view(withIdentifier: "display.candidate.0001") as? NSButton)
+        XCTAssertTrue(scroll.hasVerticalScroller)
+        XCTAssertGreaterThan(document.bounds.height, scroll.contentView.bounds.height)
+        XCTAssertTrue(button.title.contains("…"))
+        XCTAssertFalse(button.title.contains(longName))
+        XCTAssertEqual(button.toolTip, "\(longName) · RSSI -41 · 0001")
+        XCTAssertEqual(button.frame.width, 480, accuracy: 0.001)
+    }
+
+    func testRegularDisplayRefreshRecoveryAndFirmwareIncompatibleStatesDisableConflicts() throws {
+        let candidate = BindCandidate(
+            identifier: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEE119D")!,
+            advertisedName: "Old EPD",
+            rssi: -72
+        )
+        var snapshot = Self.unknownSnapshot
+        snapshot.bleLink = .scanning
+        snapshot.bindCandidates = [candidate]
+        let controller = MainWindowController(snapshot: snapshot)
+        controller.selectSection(.display)
+        let candidateButton = try XCTUnwrap(
+            controller.view(withIdentifier: "display.candidate.119d") as? NSButton
+        )
+        candidateButton.performClick(nil)
+        snapshot.bleLink = .discovering
+        controller.apply(snapshot)
+        snapshot.bleLink = .unbound
+        snapshot.lastBLEClassification = .firmwareIncompatible
+        controller.apply(snapshot)
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "display.headline") as? NSTextField)?.stringValue,
+            "显示器固件不兼容"
+        )
+        XCTAssertFalse(
+            try XCTUnwrap(
+                controller.view(withIdentifier: "display.candidate.119d")
+                    as? NSButton
+            ).isEnabled
+        )
+
+        snapshot.binding = .bound
+        snapshot.bleLink = .ready
+        snapshot.bindCandidates = []
+        snapshot.lastBLEClassification = nil
+        snapshot.isRefreshActive = true
+        snapshot.hasReadyWakeupConfiguration = true
+        snapshot.wakeupConfiguration = ReadyWakeupConfiguration(
+            pin: 12,
+            sessionGeneration: 1,
+            configDigest: Data([0x01])
+        )
+        controller.apply(snapshot)
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "display.headline") as? NSTextField)?.stringValue,
+            "正在刷新"
+        )
+        XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "display.action.primary") as? NSButton).isEnabled)
+        XCTAssertTrue(try XCTUnwrap(controller.view(withIdentifier: "display.action.unbind")).isHidden)
+        XCTAssertTrue(try XCTUnwrap(controller.view(withIdentifier: "display.action.wakeup")).isHidden)
+
+        snapshot.bleLink = .disconnected
+        controller.apply(snapshot)
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "display.headline") as? NSTextField)?.stringValue,
+            "正在重连"
+        )
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "display.scan.status") as? NSTextField)?.stringValue,
+            "正在重新连接 Bound Display…"
+        )
+        XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "display.action.unbind")).isHidden)
+
+        snapshot.isRefreshActive = false
+        snapshot.bleLink = .unreachable
+        snapshot.lastBLEClassification = .retryExhausted
+        controller.apply(snapshot)
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "display.headline") as? NSTextField)?.stringValue,
+            "显示器不可用"
+        )
+        XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "display.action.diagnostics")).isHidden)
+        XCTAssertTrue(try XCTUnwrap(controller.view(withIdentifier: "display.action.wakeup")).isHidden)
     }
 
     func testReadyRefreshTrustAndDisconnectStatesDriveHonestPrimaryActions() throws {
@@ -521,6 +1026,534 @@ final class MainWindowControllerTests: XCTestCase {
         let refresh = controller.view(withIdentifier: "overview.action.primary") as? NSButton
         refresh?.performClick(nil)
         XCTAssertEqual(box.command, .refreshNow)
+    }
+
+    func testRegularContentStyleDraftPreviewAndDiscardStayRAMOnly() throws {
+        var preferences = DisplayPreferences.default
+        preferences.customCodexPath = "/opt/codex"
+        var snapshot = Self.unknownSnapshot
+        snapshot.preferences = preferences
+        snapshot.displayStyle = preferences.displayStyle
+        snapshot.previewInput = DisplayFrameFixtures.input(preferences: preferences)
+        let controller = MainWindowController(snapshot: snapshot)
+        controller.selectSection(.contentStyle)
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+
+        let style = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.style") as? NSPopUpButton)
+        let title = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.title") as? NSTextField)
+        let preview = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.epd.preview") as? NSImageView)
+        let originalPreview = try XCTUnwrap(preview.image?.tiffRepresentation)
+        XCTAssertEqual(style.itemTitles, ["Balanced", "Quota Focus", "Activity Focus"])
+        XCTAssertEqual(style.titleOfSelectedItem, "Quota Focus")
+        XCTAssertEqual(title.stringValue, "CODEX USAGE")
+        XCTAssertNil(controller.view(withIdentifier: "contentStyle.customCodexPath"))
+        let stepper = try XCTUnwrap(
+            controller.view(withIdentifier: "contentStyle.redThreshold.stepper") as? NSStepper
+        )
+        XCTAssertEqual(stepper.minValue, 50)
+        XCTAssertEqual(stepper.maxValue, 100)
+        XCTAssertEqual(stepper.increment, 5)
+        XCTAssertEqual(
+            ["title", "plan", "quota", "today", "weekTokens", "cache", "tps", "updated", "status"].filter {
+                controller.view(withIdentifier: "contentStyle.module.\($0)") == nil
+            },
+            []
+        )
+        for (identifier, label) in [
+            ("contentStyle.style", "显示样式"),
+            ("contentStyle.title", "显示标题，最多 24 个字符"),
+            ("contentStyle.quotaOrder", "配额显示顺序"),
+            ("contentStyle.tpsWindow", "TPS 统计窗口，分钟"),
+            ("contentStyle.dateFormat", "日期格式"),
+            ("contentStyle.language", "界面语言"),
+            ("contentStyle.redAccent", "红色强调规则"),
+            ("contentStyle.redThreshold", "红色阈值，50 到 100，步进 5"),
+        ] {
+            let control = try XCTUnwrap(controller.view(withIdentifier: identifier) as? NSControl)
+            XCTAssertEqual(control.accessibilityIdentifier(), identifier)
+            XCTAssertEqual(control.accessibilityLabel(), label)
+        }
+
+        style.selectItem(at: 2)
+        _ = style.sendAction(style.action, to: style.target)
+        let activityPreview = try XCTUnwrap(preview.image?.tiffRepresentation)
+        XCTAssertNotEqual(activityPreview, originalPreview)
+        style.selectItem(at: 0)
+        _ = style.sendAction(style.action, to: style.target)
+        XCTAssertNotEqual(preview.image?.tiffRepresentation, activityPreview)
+        title.stringValue = "LOCAL DRAFT"
+        _ = title.sendAction(title.action, to: title.target)
+
+        XCTAssertNotEqual(preview.image?.tiffRepresentation, originalPreview)
+        XCTAssertEqual(box.commands, [], "编辑草稿不能直接发 RuntimeCommand")
+        let discard = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.discard") as? NSButton)
+        XCTAssertTrue(discard.isEnabled)
+        discard.performClick(nil)
+        XCTAssertEqual(style.titleOfSelectedItem, "Quota Focus")
+        XCTAssertEqual(title.stringValue, "CODEX USAGE")
+        XCTAssertEqual(preview.image?.tiffRepresentation, originalPreview)
+        XCTAssertEqual(box.commands, [])
+    }
+
+    func testRegularPagePreviewAccessibilitySummariesReflectQuotaAndContentDraftModules() throws {
+        var preferences = DisplayPreferences.default
+        preferences.title = "COMMITTED TITLE"
+        let account = AccountObservation(
+            availability: .fresh,
+            failure: nil,
+            planType: "Plus",
+            windows: [
+                UsageWindowObservation(slot: .primary, usedPercent: 42, windowDurationMins: 300, resetsAt: nil),
+            ]
+        )
+        var snapshot = Self.unknownSnapshot
+        snapshot.preferences = preferences
+        snapshot.previewInput = DisplayFrameFixtures.input(preferences: preferences, account: account)
+        let controller = MainWindowController(snapshot: snapshot)
+
+        controller.selectSection(.display)
+        let displayPreview = try XCTUnwrap(
+            controller.view(withIdentifier: "display.epd.preview") as? NSImageView
+        )
+        XCTAssertTrue(try XCTUnwrap(displayPreview.accessibilityLabel()).contains("58% left"))
+
+        controller.selectSection(.contentStyle)
+        let title = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.title") as? NSTextField)
+        title.stringValue = "LOCAL DRAFT"
+        _ = title.sendAction(title.action, to: title.target)
+        let contentPreview = try XCTUnwrap(
+            controller.view(withIdentifier: "contentStyle.epd.preview") as? NSImageView
+        )
+        XCTAssertTrue(try XCTUnwrap(contentPreview.accessibilityLabel()).contains("LOCAL DRAFT"))
+
+        let quota = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.module.quota") as? NSButton)
+        quota.state = .off
+        _ = quota.sendAction(quota.action, to: quota.target)
+        let summary = try XCTUnwrap(contentPreview.accessibilityLabel())
+        XCTAssertTrue(summary.contains("LOCAL DRAFT"))
+        XCTAssertFalse(summary.contains("58% left"))
+    }
+
+    func testRegularContentStyleSaveBatchesAllPreferencesAndPreservesCustomPath() throws {
+        var preferences = DisplayPreferences.default
+        preferences.customCodexPath = "/opt/local/bin/codex"
+        var snapshot = Self.unknownSnapshot
+        snapshot.preferences = preferences
+        snapshot.previewInput = DisplayFrameFixtures.input(preferences: preferences)
+        let controller = MainWindowController(snapshot: snapshot)
+        controller.selectSection(.contentStyle)
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+
+        let style = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.style") as? NSPopUpButton)
+        style.selectItem(at: 2)
+        _ = style.sendAction(style.action, to: style.target)
+        let title = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.title") as? NSTextField)
+        title.stringValue = "DESK USAGE"
+        _ = title.sendAction(title.action, to: title.target)
+        let moduleValues: [String: Bool] = [
+            "title": false,
+            "plan": false,
+            "quota": false,
+            "today": false,
+            "weekTokens": false,
+            "cache": true,
+            "tps": true,
+            "updated": false,
+            "status": false,
+        ]
+        for (module, enabled) in moduleValues {
+            let button = try XCTUnwrap(
+                controller.view(withIdentifier: "contentStyle.module.\(module)") as? NSButton
+            )
+            button.state = enabled ? .on : .off
+            _ = button.sendAction(button.action, to: button.target)
+        }
+        let tps = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.tpsWindow") as? NSPopUpButton)
+        tps.selectItem(withTitle: "3")
+        _ = tps.sendAction(tps.action, to: tps.target)
+        let quotaOrder = try XCTUnwrap(
+            controller.view(withIdentifier: "contentStyle.quotaOrder") as? NSPopUpButton
+        )
+        quotaOrder.selectItem(withTitle: "Activity first")
+        _ = quotaOrder.sendAction(quotaOrder.action, to: quotaOrder.target)
+        let dateFormat = try XCTUnwrap(
+            controller.view(withIdentifier: "contentStyle.dateFormat") as? NSPopUpButton
+        )
+        dateFormat.selectItem(withTitle: "Absolute")
+        _ = dateFormat.sendAction(dateFormat.action, to: dateFormat.target)
+        let language = try XCTUnwrap(
+            controller.view(withIdentifier: "contentStyle.language") as? NSPopUpButton
+        )
+        language.selectItem(withTitle: "简体中文")
+        _ = language.sendAction(language.action, to: language.target)
+        let redAccent = try XCTUnwrap(
+            controller.view(withIdentifier: "contentStyle.redAccent") as? NSPopUpButton
+        )
+        redAccent.selectItem(withTitle: "Always")
+        _ = redAccent.sendAction(redAccent.action, to: redAccent.target)
+        let threshold = try XCTUnwrap(
+            controller.view(withIdentifier: "contentStyle.redThreshold") as? NSTextField
+        )
+        threshold.stringValue = "85"
+        _ = threshold.sendAction(threshold.action, to: threshold.target)
+
+        let save = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.save") as? NSButton)
+        save.performClick(nil)
+        save.performClick(nil)
+
+        XCTAssertEqual(box.commands.count, 1)
+        guard case .savePreferences(let saved) = box.commands.first else {
+            return XCTFail("expected one savePreferences command")
+        }
+        XCTAssertEqual(saved.displayStyle, .activityFocus)
+        XCTAssertEqual(saved.title, "DESK USAGE")
+        XCTAssertEqual(
+            saved.modules,
+            DisplayModules(
+                title: false,
+                plan: false,
+                quota: false,
+                today: false,
+                weekTokens: false,
+                cache: true,
+                tps: true,
+                updated: false,
+                status: false
+            )
+        )
+        XCTAssertEqual(saved.tpsWindowMinutes, 3)
+        XCTAssertEqual(saved.quotaOrder, .activityFirst)
+        XCTAssertEqual(saved.dateFormat, .absolute)
+        XCTAssertEqual(saved.language, .simplifiedChinese)
+        XCTAssertEqual(saved.redAccent, .always)
+        XCTAssertEqual(saved.redThreshold, 85)
+        XCTAssertEqual(saved.customCodexPath, "/opt/local/bin/codex")
+    }
+
+    func testRegularContentStyleRejectsInvalidThresholdAndReadonlyDisablesEditingButAllowsDiscard() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.previewInput = DisplayFrameFixtures.input()
+        let controller = MainWindowController(snapshot: snapshot)
+        controller.selectSection(.contentStyle)
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+        let title = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.title") as? NSTextField)
+        title.stringValue = "UNSAVED"
+        _ = title.sendAction(title.action, to: title.target)
+        let threshold = try XCTUnwrap(
+            controller.view(withIdentifier: "contentStyle.redThreshold") as? NSTextField
+        )
+        threshold.stringValue = "81"
+        _ = threshold.sendAction(threshold.action, to: threshold.target)
+        let save = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.save") as? NSButton)
+        save.performClick(nil)
+
+        XCTAssertEqual(box.commands, [])
+        let validation = try XCTUnwrap(
+            controller.view(withIdentifier: "contentStyle.validation") as? NSTextField
+        )
+        XCTAssertFalse(validation.isHidden)
+        XCTAssertTrue(validation.stringValue.contains("Validation failed"))
+        XCTAssertTrue(validation.stringValue.contains("验证失败"))
+
+        threshold.stringValue = "80"
+        _ = threshold.sendAction(threshold.action, to: threshold.target)
+        let tps = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.tpsWindow") as? NSPopUpButton)
+        tps.addItem(withTitle: "5")
+        tps.selectItem(withTitle: "5")
+        _ = tps.sendAction(tps.action, to: tps.target)
+        save.performClick(nil)
+        XCTAssertEqual(box.commands, [], "无效 TPS 窗口不能发送保存命令")
+
+        snapshot.isPersistenceWritable = false
+        controller.apply(snapshot)
+        for identifier in [
+            "contentStyle.style", "contentStyle.title", "contentStyle.quotaOrder", "contentStyle.tpsWindow",
+            "contentStyle.dateFormat", "contentStyle.language", "contentStyle.redAccent",
+            "contentStyle.redThreshold", "contentStyle.redThreshold.stepper",
+            "contentStyle.module.title", "contentStyle.module.plan", "contentStyle.module.quota",
+            "contentStyle.module.today", "contentStyle.module.weekTokens", "contentStyle.module.cache",
+            "contentStyle.module.tps", "contentStyle.module.updated", "contentStyle.module.status",
+        ] {
+            XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: identifier) as? NSControl).isEnabled, identifier)
+        }
+        XCTAssertFalse(save.isEnabled)
+        let discard = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.discard") as? NSButton)
+        XCTAssertTrue(discard.isEnabled)
+        discard.performClick(nil)
+        XCTAssertEqual(title.stringValue, "CODEX USAGE")
+    }
+
+    func testRegularContentStyleInvalidDraftAndMissingPreviewClearImageWithAccurateLabels() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.previewInput = DisplayFrameFixtures.input()
+        let controller = MainWindowController(snapshot: snapshot)
+        controller.selectSection(.contentStyle)
+        let preview = try XCTUnwrap(
+            controller.view(withIdentifier: "contentStyle.epd.preview") as? NSImageView
+        )
+        XCTAssertNotNil(preview.image)
+
+        let threshold = try XCTUnwrap(
+            controller.view(withIdentifier: "contentStyle.redThreshold") as? NSTextField
+        )
+        threshold.stringValue = "81"
+        _ = threshold.sendAction(threshold.action, to: threshold.target)
+        XCTAssertNil(preview.image)
+        XCTAssertEqual(preview.accessibilityLabel(), "草稿无效")
+
+        snapshot.previewInput = nil
+        controller.apply(snapshot)
+        XCTAssertNil(preview.image)
+        XCTAssertEqual(preview.accessibilityLabel(), "预览不可用")
+    }
+
+    func testRegularContentStyleMergesExternalStyleAndHandlesPendingAckAndWriteFailure() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.previewInput = DisplayFrameFixtures.input()
+        let controller = MainWindowController(snapshot: snapshot)
+        controller.selectSection(.contentStyle)
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+        let style = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.style") as? NSPopUpButton)
+        let title = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.title") as? NSTextField)
+        let save = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.save") as? NSButton)
+
+        title.stringValue = "KEEP DRAFT"
+        _ = title.sendAction(title.action, to: title.target)
+        snapshot.preferences.displayStyle = .balanced
+        snapshot.displayStyle = .balanced
+        controller.apply(snapshot)
+        XCTAssertEqual(style.titleOfSelectedItem, "Balanced")
+        XCTAssertEqual(title.stringValue, "KEEP DRAFT")
+
+        style.selectItem(at: 2)
+        _ = style.sendAction(style.action, to: style.target)
+        save.performClick(nil)
+        guard case .savePreferences(let pending) = box.commands.last else {
+            return XCTFail("expected pending save")
+        }
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertFalse(
+            try XCTUnwrap(controller.view(withIdentifier: "contentStyle.discard") as? NSButton).isEnabled
+        )
+        for identifier in Self.contentStyleEditableControlIdentifiers {
+            XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: identifier) as? NSControl).isEnabled, identifier)
+        }
+        controller.apply(snapshot)
+        XCTAssertEqual(style.titleOfSelectedItem, "Activity Focus")
+        XCTAssertEqual(title.stringValue, "KEEP DRAFT")
+        snapshot.preferences = pending
+        snapshot.storageClassification = nil
+        controller.apply(snapshot)
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "contentStyle.discard") as? NSButton).isEnabled)
+        for identifier in Self.contentStyleEditableControlIdentifiers {
+            XCTAssertTrue(try XCTUnwrap(controller.view(withIdentifier: identifier) as? NSControl).isEnabled, identifier)
+        }
+
+        title.stringValue = "RETRY DRAFT"
+        _ = title.sendAction(title.action, to: title.target)
+        save.performClick(nil)
+        snapshot.storageClassification = .stateWriteFailed
+        controller.apply(snapshot)
+        XCTAssertEqual(title.stringValue, "RETRY DRAFT")
+        XCTAssertTrue(save.isEnabled)
+        for identifier in Self.contentStyleEditableControlIdentifiers {
+            XCTAssertTrue(try XCTUnwrap(controller.view(withIdentifier: identifier) as? NSControl).isEnabled, identifier)
+        }
+        let storage = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.storage") as? NSTextField)
+        XCTAssertFalse(storage.isHidden)
+        XCTAssertTrue(storage.stringValue.contains("could not save settings"))
+        XCTAssertTrue(storage.stringValue.contains("无法保存设置"))
+        let priorCount = box.commands.count
+        save.performClick(nil)
+        XCTAssertEqual(box.commands.count, priorCount + 1)
+        guard case .savePreferences(let retried) = box.commands.last else {
+            return XCTFail("expected retry save")
+        }
+        snapshot.preferences = retried
+        snapshot.storageClassification = .stateWriteFailed
+        controller.apply(snapshot)
+        XCTAssertEqual(title.stringValue, "RETRY DRAFT")
+        XCTAssertTrue(save.isEnabled, "writeFailed 不能伪装成 pending ack，即使 snapshot 恰好等于 pending")
+        title.stringValue = "AFTER FAILURE"
+        _ = title.sendAction(title.action, to: title.target)
+        controller.apply(snapshot)
+        XCTAssertEqual(title.stringValue, "AFTER FAILURE")
+        XCTAssertTrue(save.isEnabled)
+    }
+
+    func testRegularContentStyleFailedSaveStaysRetryableAfterClassificationClears() throws {
+        var preferences = DisplayPreferences.default
+        preferences.customCodexPath = "/initial/bin/codex"
+        var snapshot = Self.unknownSnapshot
+        snapshot.preferences = preferences
+        snapshot.previewInput = DisplayFrameFixtures.input()
+        let controller = MainWindowController(snapshot: snapshot)
+        controller.selectSection(.contentStyle)
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+        let style = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.style") as? NSPopUpButton)
+        let title = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.title") as? NSTextField)
+        let save = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.save") as? NSButton)
+        let discard = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.discard") as? NSButton)
+
+        style.selectItem(at: 2)
+        _ = style.sendAction(style.action, to: style.target)
+        let quota = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.module.quota") as? NSButton)
+        quota.state = .off
+        _ = quota.sendAction(quota.action, to: quota.target)
+        let cache = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.module.cache") as? NSButton)
+        cache.state = .on
+        _ = cache.sendAction(cache.action, to: cache.target)
+        title.stringValue = "FAILED DRAFT"
+        _ = title.sendAction(title.action, to: title.target)
+        save.performClick(nil)
+        guard case .savePreferences(let pending) = box.commands.last else {
+            return XCTFail("expected pending save")
+        }
+
+        snapshot.storageClassification = .stateWriteFailed
+        controller.apply(snapshot)
+        XCTAssertTrue(save.isEnabled)
+        XCTAssertTrue(discard.isEnabled)
+        XCTAssertTrue(title.isEnabled)
+        XCTAssertEqual(title.stringValue, "FAILED DRAFT")
+        XCTAssertEqual(style.titleOfSelectedItem, "Activity Focus")
+        XCTAssertEqual(quota.state, .off)
+        XCTAssertEqual(cache.state, .on)
+
+        var latestPreferences = snapshot.preferences
+        latestPreferences.customCodexPath = "/latest/bin/codex"
+        snapshot.preferences = latestPreferences
+        snapshot.storageClassification = nil
+        controller.apply(snapshot)
+        XCTAssertTrue(save.isEnabled, "clearing classification must not re-enter awaiting state")
+        XCTAssertTrue(discard.isEnabled)
+        XCTAssertTrue(title.isEnabled)
+        XCTAssertEqual(title.stringValue, "FAILED DRAFT")
+        XCTAssertEqual(style.titleOfSelectedItem, "Activity Focus")
+        XCTAssertEqual(quota.state, .off)
+        XCTAssertEqual(cache.state, .on)
+
+        let priorCount = box.commands.count
+        save.performClick(nil)
+        XCTAssertEqual(box.commands.count, priorCount + 1)
+        guard case .savePreferences(let retried) = box.commands.last else {
+            return XCTFail("expected retry save")
+        }
+        XCTAssertEqual(retried.displayStyle, .activityFocus)
+        XCTAssertEqual(retried.title, "FAILED DRAFT")
+        XCTAssertEqual(retried.modules, pending.modules)
+        XCTAssertEqual(retried.modules.quota, false)
+        XCTAssertEqual(retried.modules.cache, true)
+        XCTAssertEqual(retried.customCodexPath, "/latest/bin/codex")
+        XCTAssertEqual(retried.title, pending.title)
+    }
+
+    func testRegularContentStyleFailedSaveReadonlyAllowsDiscardAndUnlocksAfterward() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.previewInput = DisplayFrameFixtures.input()
+        let controller = MainWindowController(snapshot: snapshot)
+        controller.selectSection(.contentStyle)
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+        let style = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.style") as? NSPopUpButton)
+        let title = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.title") as? NSTextField)
+        let save = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.save") as? NSButton)
+        let discard = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.discard") as? NSButton)
+
+        style.selectItem(at: 2)
+        _ = style.sendAction(style.action, to: style.target)
+        title.stringValue = "READONLY DRAFT"
+        _ = title.sendAction(title.action, to: title.target)
+        save.performClick(nil)
+        XCTAssertEqual(box.commands.count, 1)
+
+        snapshot.isPersistenceWritable = false
+        snapshot.storageClassification = .stateVersionUnsupported
+        controller.apply(snapshot)
+        XCTAssertFalse(title.isEnabled)
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertTrue(discard.isEnabled)
+
+        discard.performClick(nil)
+        XCTAssertEqual(title.stringValue, "CODEX USAGE")
+        XCTAssertTrue(discard.isEnabled, "只读状态下 Discard 仍可用")
+
+        snapshot.isPersistenceWritable = true
+        snapshot.storageClassification = nil
+        controller.apply(snapshot)
+        XCTAssertTrue(title.isEnabled)
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertFalse(discard.isEnabled)
+    }
+
+    func testRegularContentStyleSnapshotDoesNotDropInProgressTextEditing() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.previewInput = DisplayFrameFixtures.input()
+        let controller = MainWindowController(snapshot: snapshot)
+        controller.selectSection(.contentStyle)
+        let title = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.title") as? NSTextField)
+        let threshold = try XCTUnwrap(
+            controller.view(withIdentifier: "contentStyle.redThreshold") as? NSTextField
+        )
+        let window = try XCTUnwrap(controller.hostedWindow)
+        XCTAssertTrue(window.makeFirstResponder(title))
+        let editor = try XCTUnwrap(window.fieldEditor(true, for: title) as? NSTextView)
+        editor.string = "TYPING DRAFT"
+        threshold.stringValue = "85"
+
+        snapshot.preferences.displayStyle = .balanced
+        snapshot.displayStyle = .balanced
+        controller.apply(snapshot)
+
+        XCTAssertEqual(editor.string, "TYPING DRAFT")
+        XCTAssertEqual(threshold.stringValue, "85")
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "contentStyle.style") as? NSPopUpButton)?.titleOfSelectedItem,
+            "Balanced"
+        )
+    }
+
+    func testRegularPagesFitMinimumWindowAndUseDynamicCardsInDarkAppearance() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.binding = .bound
+        snapshot.bleLink = .ready
+        snapshot.previewInput = DisplayFrameFixtures.input()
+        let controller = MainWindowController(snapshot: snapshot)
+        let window = try XCTUnwrap(controller.hostedWindow)
+        window.setContentSize(window.contentMinSize)
+
+        for (section, scrollIdentifier, cardIdentifier, previewIdentifier) in [
+            (MainWindowSection.display, "display.scroll", "display.card.preview", "display.epd.preview"),
+            (.contentStyle, "contentStyle.scroll", "contentStyle.card.preview", "contentStyle.epd.preview"),
+        ] {
+            controller.selectSection(section)
+            window.contentView?.layoutSubtreeIfNeeded()
+            let scroll = try XCTUnwrap(controller.view(withIdentifier: scrollIdentifier) as? NSScrollView)
+            let document = try XCTUnwrap(scroll.documentView)
+            let card = try XCTUnwrap(controller.view(withIdentifier: cardIdentifier))
+            let preview = try XCTUnwrap(controller.view(withIdentifier: previewIdentifier) as? NSImageView)
+            let cardFrame = card.convert(card.bounds, to: document)
+            let previewFrame = preview.convert(preview.bounds, to: document)
+            XCTAssertGreaterThan(cardFrame.width, 0, cardIdentifier)
+            XCTAssertGreaterThan(previewFrame.width, 0, previewIdentifier)
+            XCTAssertLessThanOrEqual(cardFrame.maxX, document.bounds.maxX, cardIdentifier)
+            XCTAssertLessThanOrEqual(cardFrame.maxY, document.bounds.maxY, cardIdentifier)
+            XCTAssertLessThanOrEqual(previewFrame.maxX, document.bounds.maxX, previewIdentifier)
+            XCTAssertLessThanOrEqual(previewFrame.maxY, document.bounds.maxY, previewIdentifier)
+            XCTAssertEqual(previewFrame.width / previewFrame.height, 4.0 / 3.0, accuracy: 0.001, previewIdentifier)
+            window.appearance = NSAppearance(named: .aqua)
+            window.contentView?.viewDidChangeEffectiveAppearance()
+            let aqua = try XCTUnwrap(card.layer?.backgroundColor)
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.contentView?.viewDidChangeEffectiveAppearance()
+            XCTAssertNotEqual(card.layer?.backgroundColor, aqua, cardIdentifier)
+        }
     }
 
     func testOnboardingMovesThroughBindStyleAndRefreshGatedSuccessInOneWindow() throws {
@@ -943,6 +1976,15 @@ final class MainWindowControllerTests: XCTestCase {
         )
     }
 
+    private static let contentStyleEditableControlIdentifiers = [
+        "contentStyle.style", "contentStyle.title", "contentStyle.quotaOrder", "contentStyle.tpsWindow",
+        "contentStyle.dateFormat", "contentStyle.language", "contentStyle.redAccent",
+        "contentStyle.redThreshold", "contentStyle.redThreshold.stepper",
+        "contentStyle.module.title", "contentStyle.module.plan", "contentStyle.module.quota",
+        "contentStyle.module.today", "contentStyle.module.weekTokens", "contentStyle.module.cache",
+        "contentStyle.module.tps", "contentStyle.module.updated", "contentStyle.module.status",
+    ]
+
     private func assertCard(
         _ controller: MainWindowController,
         identifier: String,
@@ -991,4 +2033,29 @@ final class MainWindowControllerTests: XCTestCase {
 private final class CommandBox: @unchecked Sendable {
     var command: RuntimeCommand?
     var commands: [RuntimeCommand] = []
+}
+
+@MainActor
+private final class ScriptedMainWindowPrompt: ConfirmationPrompting {
+    var unbind = false
+    var requestedPin: UInt8?
+    var confirmWakeup = false
+    private(set) var requestedCurrentPin: UInt8?
+    private(set) var confirmedFrom: UInt8?
+    private(set) var confirmedTo: UInt8?
+
+    func confirmUnbindDisplay() -> Bool { unbind }
+    func confirmRebuildLocalMetrics() -> Bool { false }
+    func confirmResetUsageInkData() -> Bool { false }
+
+    func requestWakeupPinValue(current: UInt8) -> UInt8? {
+        requestedCurrentPin = current
+        return requestedPin
+    }
+
+    func confirmWakeupPinChange(from old: UInt8, to new: UInt8) -> Bool {
+        confirmedFrom = old
+        confirmedTo = new
+        return confirmWakeup
+    }
 }
