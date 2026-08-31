@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var settingsPanelController: SettingsPanelController!
     private(set) var mainWindowController: MainWindowController!
     private(set) var latestSnapshot: RuntimeSnapshot?
+    var confirmations: ConfirmationPrompting = AlertConfirmationPrompt()
 
     static func main() {
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
@@ -50,6 +51,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let controller = MainWindowController(snapshot: nil)
         mainWindowController = controller
+        controller.preferenceGatesDidChange = { [weak self] in
+            self?.updatePreferenceMenuGates()
+        }
         controller.openBluetoothSettings = {
             guard let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") else {
                 return
@@ -61,8 +65,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             controller.apply(snapshot)
             self.statusItemController?.apply(snapshot)
             self.settingsPanelController?.apply(snapshot)
-            self.updateDisplayMenu(snapshot)
             self.latestSnapshot = snapshot
+            self.updateDisplayMenu(snapshot)
         }
         let runtimeInstance = UsageInkRuntime(makeLink: Self.makeDisplayLink) { snapshot in
             sink.publish(snapshot)
@@ -70,6 +74,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.runtime = runtimeInstance
         controller.submit = { (command: RuntimeCommand) in
             runtimeInstance.submit(command)
+        }
+        controller.submitPreferenceMutation = { command, receipt in
+            runtimeInstance.submit(command, preferenceMutationID: receipt)
         }
         runtimeInstance.start()
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -163,9 +170,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         displayMenu.items.filter { $0.action != nil }.forEach { $0.target = self }
-        displayMenu.item(withTitle: "Display Style")?.submenu?.items.forEach { $0.target = self }
+        let styleItem = displayMenu.item(withTitle: "Display Style")
+        styleItem?.submenu?.items.forEach { $0.target = self }
         displayMenu.item(withTitle: "Find and Bind Display…")?.isHidden = snapshot.binding != .unbound
-        displayMenu.item(withTitle: "Find and Bind Display…")?.isEnabled = snapshot.binding == .unbound
+        displayMenu.item(withTitle: "Find and Bind Display…")?.isEnabled =
+            snapshot.binding == .unbound && mainWindowController.canRequestFindAndBind
         displayMenu.item(withTitle: "Unbind Display…")?.isHidden = snapshot.binding != .bound
         displayMenu.item(withTitle: "Find and Bind Display…")?.keyEquivalent = snapshot.binding == .unbound ? "b" : ""
         displayMenu.item(withTitle: "Unbind Display…")?.keyEquivalent = snapshot.binding == .bound ? "b" : ""
@@ -179,6 +188,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         displayMenu.item(withTitle: "Configure Wakeup Pin…")?.isHidden = !snapshot.hasReadyWakeupConfiguration
         displayMenu.item(withTitle: "Configure Wakeup Pin…")?.isEnabled = snapshot.hasReadyWakeupConfiguration
+        updatePreferenceMenuGates()
+    }
+
+    private func updatePreferenceMenuGates() {
+        guard let displayMenu = NSApp.mainMenu?.item(withTitle: "Display")?.submenu else { return }
+        let canStyle = mainWindowController?.canRequestDisplayStyle ?? false
+        let styleItem = displayMenu.item(withTitle: "Display Style")
+        styleItem?.isEnabled = canStyle
+        styleItem?.submenu?.items.forEach { $0.isEnabled = canStyle }
+        displayMenu.item(withTitle: "Find and Bind Display…")?.isEnabled =
+            latestSnapshot?.binding == .unbound
+                && (mainWindowController?.canRequestFindAndBind ?? false)
+        displayMenu.item(withTitle: "Rebuild Local Metrics…")?.isEnabled =
+            mainWindowController?.canRequestRebuild ?? false
+        NSApp.mainMenu?
+            .item(withTitle: "UsageInk")?
+            .submenu?
+            .item(withTitle: "Reset UsageInk Data…")?
+            .isEnabled =
+            mainWindowController?.canRequestReset ?? false
     }
 
     @objc private func refreshNow() {
@@ -186,6 +215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func findAndBindDisplay() {
+        guard mainWindowController.canRequestFindAndBind else { return }
         mainWindowController.showWindow(nil)
         mainWindowController.findAndBindDisplay()
     }
@@ -197,15 +227,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func selectBalanced() {
-        runtime.submit(.setDisplayStyle(.balanced))
+        requestDisplayStyle(.balanced)
     }
 
     @objc private func selectQuotaFocus() {
-        runtime.submit(.setDisplayStyle(.quotaFocus))
+        requestDisplayStyle(.quotaFocus)
     }
 
     @objc private func selectActivityFocus() {
-        runtime.submit(.setDisplayStyle(.activityFocus))
+        requestDisplayStyle(.activityFocus)
+    }
+
+    private func requestDisplayStyle(_ style: DisplayStyle) {
+        _ = mainWindowController.requestDisplayStyle(style)
     }
 
     @objc private func configureWakeupPin() {
@@ -227,14 +261,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func rebuildLocalMetrics() {
-        if AlertConfirmationPrompt().confirmRebuildLocalMetrics() {
-            runtime.submit(.rebuildLocalMetrics)
+        guard mainWindowController.canRequestRebuild else { return }
+        if confirmations.confirmRebuildLocalMetrics() {
+            _ = mainWindowController.requestRebuild()
         }
     }
 
     @objc private func resetUsageInkData() {
-        if AlertConfirmationPrompt().confirmResetUsageInkData() {
-            runtime.submit(.resetUsageInkData)
+        guard mainWindowController.canRequestReset else { return }
+        if confirmations.confirmResetUsageInkData() {
+            _ = mainWindowController.requestReset()
         }
     }
 
@@ -247,18 +283,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showSettings() {
-        mainWindowController.selectSection(.settings)
-        mainWindowController.showWindow(nil)
+        mainWindowController.showSettings()
     }
 
     @objc private func showOverview() {
-        mainWindowController.selectSection(.overview)
-        mainWindowController.showWindow(nil)
+        mainWindowController.showOverview()
     }
 
     @objc private func showDisplayDiagnostics() {
-        mainWindowController.selectSection(.diagnostics)
-        mainWindowController.showWindow(nil)
+        mainWindowController.showDisplayDiagnostics()
     }
 
     @objc private func showMainWindow() {
@@ -281,11 +314,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         })
 
         let appMenu = menus["UsageInk"]!
+        appMenu.autoenablesItems = false
         appMenu.addItem(withTitle: "About UsageInk", action: #selector(showAbout), keyEquivalent: "")
         appMenu.items[0].target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
         appMenu.items.last?.target = self
+        appMenu.addItem(withTitle: "Reset UsageInk Data…", action: #selector(resetUsageInkData), keyEquivalent: "")
+        appMenu.items.last?.target = self
+        appMenu.items.last?.isEnabled = false
         appMenu.addItem(.separator())
         let hide = appMenu.addItem(withTitle: "Hide UsageInk", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         hide.target = NSApp
@@ -321,6 +358,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         diagnostics.target = self
 
         let displayMenu = menus["Display"]!
+        displayMenu.autoenablesItems = false
         displayMenu.addItem(withTitle: "Refresh Now", action: #selector(refreshNow), keyEquivalent: "r")
         displayMenu.addItem(
             withTitle: "Find and Bind Display…",
@@ -336,12 +374,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             displayMenu.items[index].target = self
         }
         let styleMenu = NSMenu(title: "Display Style")
+        styleMenu.autoenablesItems = false
         styleMenu.addItem(withTitle: "Balanced", action: #selector(selectBalanced), keyEquivalent: "")
         styleMenu.addItem(withTitle: "Quota Focus", action: #selector(selectQuotaFocus), keyEquivalent: "")
         styleMenu.addItem(withTitle: "Activity Focus", action: #selector(selectActivityFocus), keyEquivalent: "")
         styleMenu.items.forEach { $0.target = self }
         let styleItem = NSMenuItem(title: "Display Style", action: nil, keyEquivalent: "")
         styleItem.submenu = styleMenu
+        styleItem.isEnabled = false
+        styleMenu.items.forEach { $0.isEnabled = false }
         displayMenu.addItem(styleItem)
         displayMenu.addItem(
             withTitle: "Configure Wakeup Pin…",
@@ -351,11 +392,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         displayMenu.addItem(
             withTitle: "Rebuild Local Metrics…",
             action: #selector(rebuildLocalMetrics),
-            keyEquivalent: ""
-        )
-        displayMenu.addItem(
-            withTitle: "Reset UsageInk Data…",
-            action: #selector(resetUsageInkData),
             keyEquivalent: ""
         )
         displayMenu.items.filter { $0.action != nil }.forEach { $0.target = self }
@@ -381,6 +417,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         displayMenu.item(withTitle: "Find and Bind Display…")?.isEnabled = false
         displayMenu.item(withTitle: "Unbind Display…")?.isHidden = true
         displayMenu.item(withTitle: "Configure Wakeup Pin…")?.isHidden = true
+        displayMenu.item(withTitle: "Rebuild Local Metrics…")?.isEnabled = false
     }
 }
 
@@ -396,15 +433,41 @@ extension AppDelegate {
     }
 }
 
-private final class MainSnapshotSink: @unchecked Sendable {
+final class MainSnapshotSink: @unchecked Sendable {
     private let apply: @MainActor @Sendable (RuntimeSnapshot) -> Void
+    private let lock = NSLock()
+    private var pending: [RuntimeSnapshot] = []
+    private var isDrainScheduled = false
 
     init(apply: @escaping @MainActor @Sendable (RuntimeSnapshot) -> Void) {
         self.apply = apply
     }
 
     func publish(_ snapshot: RuntimeSnapshot) {
-        Task { @MainActor in
+        lock.lock()
+        pending.append(snapshot)
+        let shouldSchedule = !isDrainScheduled
+        if shouldSchedule {
+            isDrainScheduled = true
+        }
+        lock.unlock()
+        guard shouldSchedule else { return }
+        DispatchQueue.main.async { [self] in
+            drain()
+        }
+    }
+
+    @MainActor
+    private func drain() {
+        while true {
+            lock.lock()
+            guard !pending.isEmpty else {
+                isDrainScheduled = false
+                lock.unlock()
+                return
+            }
+            let snapshot = pending.removeFirst()
+            lock.unlock()
             apply(snapshot)
         }
     }

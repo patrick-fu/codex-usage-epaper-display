@@ -39,7 +39,9 @@ state-machine	DisplayCompositionRuntimeTests
 state-machine	ManualRefreshRuntimeTests
 state-machine	MenuSkeletonTests
 state-machine	MainWindowControllerTests
+state-machine	PreferencesSaveCoordinatorTests
 state-machine	RuntimeOwnerTests
+state-machine	SettingsPageControllerTests
 state-machine	SettingsPanelTests
 state-machine	SourcesPageControllerTests
 state-machine	ShellLaunchTests

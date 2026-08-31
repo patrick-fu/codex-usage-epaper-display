@@ -15,6 +15,23 @@ enum RuntimeCommand: Sendable, Equatable {
     case resetUsageInkData
 }
 
+enum PreferenceMutationOperation: Sendable, Equatable {
+    case savePreferences
+    case setDisplayStyle
+    case reset
+}
+
+enum PreferenceMutationOutcome: Sendable, Equatable {
+    case committed
+    case failed
+}
+
+struct PreferenceMutationReceipt: Sendable, Equatable {
+    let id: UUID
+    let operation: PreferenceMutationOperation
+    let outcome: PreferenceMutationOutcome
+}
+
 struct RuntimeSnapshot: Sendable, Equatable {
     var statusSummary: String
     var binding: BindingPresentation
@@ -36,6 +53,9 @@ struct RuntimeSnapshot: Sendable, Equatable {
     var isRefreshActive: Bool = false
     var boundDisplayName: String? = nil
     var inFlightDisplayStyle: DisplayStyle? = nil
+    /// Ephemeral acknowledgement for an App-layer preference mutation. This is
+    /// never persisted and is present only on the immediate post-command snapshot.
+    var preferenceMutationReceipt: PreferenceMutationReceipt? = nil
 }
 
 enum LaunchRuntimeIsolation {
@@ -190,11 +210,14 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         }
     }
 
-    func submit(_ command: RuntimeCommand) {
+    func submit(_ command: RuntimeCommand, preferenceMutationID: UUID? = nil) {
         queue.async { [self] in
             dispatchPrecondition(condition: .onQueue(queue))
-            handle(command)
-            publish()
+            let result = handle(command)
+            let receipt = preferenceMutationID.flatMap { id in
+                result.map { PreferenceMutationReceipt(id: id, operation: $0.0, outcome: $0.1) }
+            }
+            publish(preferenceMutationReceipt: receipt)
         }
     }
 
@@ -423,7 +446,9 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         publish()
     }
 
-    private func handle(_ command: RuntimeCommand) {
+    private func handle(
+        _ command: RuntimeCommand
+    ) -> (PreferenceMutationOperation, PreferenceMutationOutcome)? {
         switch command {
         case .refreshNow:
             requestManualRefresh()
@@ -436,11 +461,11 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         case .rebuildLocalMetrics:
             rebuildLocalMetrics()
         case .findAndBindDisplay:
-            guard persistedBindingIdentifier == nil else { return }
+            guard persistedBindingIdentifier == nil else { return nil }
             link.startBindScan()
         case .bindDisplay(let identifier):
             if let bound = persistedBindingIdentifier, bound != identifier {
-                return
+                return nil
             }
             link.bind(identifier: identifier)
         case .configureWakeupPin(let request):
@@ -448,15 +473,21 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         case .unbindDisplay:
             performUnbind()
         case .setDisplayStyle(let style):
-            guard isPersistenceWritable else { return }
+            guard isPersistenceWritable else { return (.setDisplayStyle, .failed) }
             var candidate = productState
             candidate.preferences.displayStyle = style
-            persistCandidate(candidate, enqueueConfiguration: true)
+            return (
+                .setDisplayStyle,
+                persistCandidate(candidate, enqueueConfiguration: true) ? .committed : .failed
+            )
         case .savePreferences(let preferences):
-            guard isPersistenceWritable else { return }
+            guard isPersistenceWritable else { return (.savePreferences, .failed) }
             var candidate = productState
             candidate.preferences = preferences
-            persistCandidate(candidate, enqueueConfiguration: true)
+            return (
+                .savePreferences,
+                persistCandidate(candidate, enqueueConfiguration: true) ? .committed : .failed
+            )
         case .resetUsageInkData:
             cancelPoll()
             abortInFlightDisplayWork()
@@ -479,6 +510,7 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
                 } else {
                     resetPollDeadline(from: now())
                 }
+                return (.reset, .committed)
             } catch {
                 applyLoad(store.load())
                 storageClassification = .stateWriteFailed
@@ -487,8 +519,10 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
                     failureClassification: .stateWriteFailed,
                     canonicalState: .failed
                 )
+                return (.reset, .failed)
             }
         }
+        return nil
     }
 
     private func performUnbind() {
@@ -600,7 +634,11 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         }
     }
 
-    private func persistCandidate(_ candidate: ProductState, enqueueConfiguration: Bool = false) {
+    @discardableResult
+    private func persistCandidate(
+        _ candidate: ProductState,
+        enqueueConfiguration: Bool = false
+    ) -> Bool {
         do {
             try store.save(candidate)
             productState = candidate
@@ -617,10 +655,13 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
                 automaticRefreshPending = true
                 processRefreshRequest(allowAutomaticPoll: false)
             }
+            return true
         } catch PersistenceError.readOnlyUnsupportedSchema {
             notePersistenceFailure(.readOnlyUnsupportedSchema)
+            return false
         } catch {
             notePersistenceFailure(.writeFailed)
+            return false
         }
     }
 
@@ -631,9 +672,11 @@ final class UsageInkRuntime: @unchecked Sendable, DisplayLinkDelegate {
         return UUID(uuidString: raw)
     }
 
-    private func publish() {
+    private func publish(preferenceMutationReceipt: PreferenceMutationReceipt? = nil) {
         dispatchPrecondition(condition: .onQueue(queue))
-        snapshotHandler(makeSnapshot())
+        var snapshot = makeSnapshot()
+        snapshot.preferenceMutationReceipt = preferenceMutationReceipt
+        snapshotHandler(snapshot)
     }
 
     private func makeSnapshot() -> RuntimeSnapshot {

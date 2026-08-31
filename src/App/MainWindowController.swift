@@ -61,6 +61,7 @@ private enum OnboardingPhase: Equatable {
     case style
     case awaitingStyleSave
     case awaitingRefresh
+    case resetting
     case success
     case failure
 }
@@ -101,11 +102,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var styleDraft: DisplayStyle = .quotaFocus
     private var onboardingStyleSaveFailure: OnboardingStyleSaveFailure?
     private var observedSelectedStyleRefresh = false
+    private var resetReturnPhase: OnboardingPhase?
+    private var resetReturnSection: MainWindowSection?
     private let displayPage: DisplayPageController
     private let contentStylePage = ContentStylePageController()
     private let sourcesPage: SourcesPageController
+    private let preferencesCoordinator = PreferencesSaveCoordinator()
+    private let settingsPage: SettingsPageController
     var submit: ((RuntimeCommand) -> Void)?
+    var submitPreferenceMutation: ((RuntimeCommand, UUID) -> Void)? {
+        didSet { preferencesCoordinator.submitWithReceipt = submitPreferenceMutation }
+    }
     var openBluetoothSettings: (() -> Void)?
+    var preferenceGatesDidChange: (() -> Void)?
 
     init(
         snapshot: RuntimeSnapshot? = nil,
@@ -114,6 +123,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         self.snapshot = snapshot
         self.displayPage = DisplayPageController(confirmations: confirmations)
         self.sourcesPage = SourcesPageController(confirmations: confirmations)
+        self.settingsPage = SettingsPageController(confirmations: confirmations)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1168, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -133,7 +143,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         displayPage.openBluetoothSettings = { [weak self] in self?.openBluetoothSettings?() }
         displayPage.showDiagnostics = { [weak self] in self?.selectSection(.diagnostics) }
         contentStylePage.submit = { [weak self] command in self?.submit?(command) }
+        contentStylePage.requestPreferencesSave = { [weak self] preferences in
+            self?.requestContentStyleSave(preferences)
+        }
         sourcesPage.submit = { [weak self] command in self?.submit?(command) }
+        settingsPage.requestPathSave = { [weak self] path in
+            self?.requestSettingsPathSave(path) ?? false
+        }
+        settingsPage.requestRebuild = { [weak self] in
+            _ = self?.requestRebuild()
+        }
+        settingsPage.requestReset = { [weak self] in
+            self?.requestReset() ?? false
+        }
 
         buildSidebar()
         let sections = MainWindowSection.allCases.reduce(into: [:]) { partial, section in
@@ -160,6 +182,44 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     var snapshotConfiguration: ReadyWakeupConfiguration? {
         snapshot?.wakeupConfiguration
+    }
+
+    var isOnboardingActive: Bool {
+        onboardingPhase != .inactive
+    }
+
+    var canMutatePreferences: Bool {
+        preferencesCoordinator.canMutatePreferences && onboardingPhase == .inactive
+    }
+
+    var canRequestSettings: Bool {
+        preferencesCoordinator.canRequestSettings && onboardingPhase == .inactive
+    }
+
+    var canRequestContentStyle: Bool {
+        preferencesCoordinator.canRequestContentStyle && onboardingPhase == .inactive
+    }
+
+    var canRequestDisplayStyle: Bool {
+        preferencesCoordinator.canRequestDisplayStyle && onboardingPhase == .inactive
+    }
+
+    var canRequestReset: Bool {
+        switch onboardingPhase {
+        case .privacy, .awaitingStyleSave, .awaitingRefresh, .resetting:
+            return false
+        case .inactive, .bind, .returningToBind, .style, .success, .failure:
+            return preferencesCoordinator.canRequestReset
+        }
+    }
+
+    var canRequestRebuild: Bool {
+        snapshot != nil && preferencesCoordinator.pendingKind != .reset
+            && onboardingPhase != .resetting
+    }
+
+    var canRequestFindAndBind: Bool {
+        preferencesCoordinator.pendingKind != .reset && onboardingPhase != .resetting
     }
 
     func view(withIdentifier identifier: String) -> NSView? {
@@ -192,6 +252,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func selectSection(_ section: MainWindowSection) {
+        if onboardingPhase != .inactive,
+           section != sectionForCurrentOnboardingPhase() {
+            return
+        }
         selectedSection = section
         for (candidate, view) in sectionViews {
             view.isHidden = candidate != section
@@ -220,7 +284,39 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     func apply(_ snapshot: RuntimeSnapshot) {
         self.snapshot = snapshot
-        advanceOnboarding(with: snapshot)
+        let resolution = preferencesCoordinator.apply(snapshot)
+        var completedExternalReset = false
+        if resolution == .acknowledged(.reset) {
+            completedExternalReset = true
+            settingsPage.completeExternalReset(snapshot, succeeded: true)
+            contentStylePage.completeExternalReset(snapshot, succeeded: true)
+            onboardingPhase = .privacy
+            styleDraft = .quotaFocus
+            onboardingStyleSaveFailure = nil
+            observedSelectedStyleRefresh = false
+            selectedCandidateIdentifier = nil
+            resetReturnPhase = nil
+            resetReturnSection = nil
+            selectSection(.settings)
+        } else if resolution == .failed(.reset) {
+            completedExternalReset = true
+            settingsPage.completeExternalReset(snapshot, succeeded: false)
+            contentStylePage.completeExternalReset(snapshot, succeeded: false)
+            onboardingPhase = resetReturnPhase ?? .inactive
+            let section = resetReturnSection ?? sectionForCurrentOnboardingPhase()
+            resetReturnPhase = nil
+            resetReturnSection = nil
+            selectSection(section)
+        } else if onboardingPhase == .resetting {
+            // Freeze onboarding and navigation until the reset resolves.
+        } else {
+            advanceOnboarding(with: snapshot)
+        }
+        refreshPreferenceGates()
+        if !completedExternalReset {
+            settingsPage.apply(snapshot, saveResolution: resolution)
+            contentStylePage.apply(snapshot, saveResolution: resolution)
+        }
         updateOverview(snapshot)
         updateDisplay(snapshot)
         updateSettings(snapshot)
@@ -230,6 +326,89 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
            snapshot.shouldPresentSettingsOnLaunch && !didPresentLaunchSettings {
             didPresentLaunchSettings = true
             selectSection(.settings)
+        }
+    }
+
+    func showSettings() {
+        showWindow(nil)
+        selectSection(onboardingPhase == .inactive ? .settings : sectionForCurrentOnboardingPhase())
+    }
+
+    func showOverview() {
+        showWindow(nil)
+        guard onboardingPhase == .inactive else {
+            selectSection(sectionForCurrentOnboardingPhase())
+            return
+        }
+        selectSection(.overview)
+    }
+
+    func showDisplayDiagnostics() {
+        showWindow(nil)
+        guard onboardingPhase == .inactive else {
+            selectSection(sectionForCurrentOnboardingPhase())
+            return
+        }
+        selectSection(.diagnostics)
+    }
+
+    @discardableResult
+    func requestDisplayStyle(_ style: DisplayStyle) -> Bool {
+        guard canRequestDisplayStyle else { return false }
+        let accepted = preferencesCoordinator.requestDisplayStyle(style)
+        refreshPreferenceGates()
+        return accepted
+    }
+
+    @discardableResult
+    func requestReset() -> Bool {
+        guard canRequestReset, preferencesCoordinator.requestReset() else { return false }
+        resetReturnPhase = onboardingPhase
+        resetReturnSection = selectedSection
+        onboardingPhase = .resetting
+        settingsPage.prepareForExternalReset()
+        contentStylePage.prepareForExternalReset()
+        refreshPreferenceGates()
+        selectSection(.settings)
+        if let snapshot { updateSettings(snapshot) }
+        return true
+    }
+
+    @discardableResult
+    func requestRebuild() -> Bool {
+        guard canRequestRebuild else { return false }
+        submit?(.rebuildLocalMetrics)
+        return true
+    }
+
+    private func requestSettingsPathSave(_ path: String?) -> Bool {
+        guard canRequestSettings else { return false }
+        let accepted = preferencesCoordinator.requestSettingsPath(path)
+        refreshPreferenceGates()
+        return accepted
+    }
+
+    private func requestContentStyleSave(_ preferences: DisplayPreferences) -> DisplayPreferences? {
+        guard canRequestContentStyle else { return nil }
+        let accepted = preferencesCoordinator.requestContentStyle(preferences)
+        refreshPreferenceGates()
+        return accepted
+    }
+
+    private func refreshPreferenceGates() {
+        settingsPage.setExternalPreferenceGate(canRequestSettings)
+        settingsPage.setExternalRebuildGate(canRequestRebuild)
+        settingsPage.setExternalResetGate(canRequestReset)
+        contentStylePage.setExternalPreferenceGate(canRequestContentStyle)
+        preferenceGatesDidChange?()
+    }
+
+    private func sectionForCurrentOnboardingPhase() -> MainWindowSection {
+        switch onboardingPhase {
+        case .inactive: return selectedSection
+        case .privacy, .resetting: return .settings
+        case .bind, .returningToBind: return .display
+        case .style, .awaitingStyleSave, .awaitingRefresh, .success, .failure: return .contentStyle
         }
     }
 
@@ -748,14 +927,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func makeSettings() -> NSView {
+        let container = NSView()
+        container.identifier = NSUserInterfaceItemIdentifier("section.settings")
         let view = NSView()
-        view.identifier = NSUserInterfaceItemIdentifier("section.settings")
+        view.identifier = NSUserInterfaceItemIdentifier("settings.firstRun")
+        view.setAccessibilityIdentifier("settings.firstRun")
+        view.setAccessibilityLabel("UsageInk 首次运行数据披露")
         let title = NSTextField(labelWithString: MainWindowSection.settings.title)
         title.font = .systemFont(ofSize: 28, weight: .semibold)
-        title.identifier = NSUserInterfaceItemIdentifier("section.settings.title")
+        title.identifier = NSUserInterfaceItemIdentifier("settings.firstRun.title")
+        title.setAccessibilityIdentifier("settings.firstRun.title")
+        title.setAccessibilityLabel("设置")
         title.translatesAutoresizingMaskIntoConstraints = false
         let detail = NSTextField(wrappingLabelWithString: "第 1 步：先了解数据边界，再查找显示器。")
         detail.identifier = NSUserInterfaceItemIdentifier("settings.firstRun.summary")
+        detail.setAccessibilityIdentifier("settings.firstRun.summary")
+        detail.setAccessibilityLabel("首次运行第 1 步说明")
         detail.textColor = .secondaryLabelColor
         detail.translatesAutoresizingMaskIntoConstraints = false
 
@@ -832,7 +1019,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             continueButton.leadingAnchor.constraint(equalTo: title.leadingAnchor),
             continueButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -28),
         ])
-        return view
+        view.translatesAutoresizingMaskIntoConstraints = false
+        settingsPage.rootView.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(view)
+        container.addSubview(settingsPage.rootView)
+        for child in [view, settingsPage.rootView] {
+            NSLayoutConstraint.activate([
+                child.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                child.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                child.topAnchor.constraint(equalTo: container.topAnchor),
+                child.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            ])
+        }
+        view.isHidden = true
+        return container
     }
 
     private func makeDisplay() -> NSView {
@@ -1085,6 +1285,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             Self.search(identifier: "contentStyle.result", from: contentStyle)?.isHidden = true
         }
         if let settings = sectionViews[.settings] {
+            Self.search(identifier: "settings.regular", from: settings)?.isHidden = false
+            Self.search(identifier: "settings.firstRun", from: settings)?.isHidden = true
             Self.search(identifier: "settings.firstRun.blocks", from: settings)?.isHidden = true
             Self.search(identifier: "settings.firstRunDisclosure.scroll", from: settings)?.isHidden = true
             Self.search(identifier: "settings.firstRun.continue", from: settings)?.isHidden = true
@@ -1094,14 +1296,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private func updateSettings(_ snapshot: RuntimeSnapshot) {
         guard let settings = sectionViews[.settings] else { return }
         let showsDisclosure = snapshot.showsFirstRunDisclosure && onboardingPhase == .privacy
-        (Self.search(identifier: "section.settings.title", from: settings) as? NSTextField)?.stringValue =
-            showsDisclosure ? "UsageInk 如何处理数据" : MainWindowSection.settings.title
+        let showsResetProgress = onboardingPhase == .resetting
+        let firstRun = Self.search(identifier: "settings.firstRun", from: settings)
+        let regular = Self.search(identifier: "settings.regular", from: settings)
+        firstRun?.isHidden = !showsDisclosure && !showsResetProgress
+        regular?.isHidden = showsDisclosure || showsResetProgress
+        if let firstRun {
+            let title = Self.search(identifier: "settings.firstRun.title", from: firstRun) as? NSTextField
+            title?.stringValue = showsResetProgress ? "正在重置 UsageInk 数据" : "UsageInk 如何处理数据"
+            title?.setAccessibilityLabel(title?.stringValue ?? "设置")
+        }
         (Self.search(identifier: "settings.firstRun.summary", from: settings) as? NSTextField)?.stringValue =
-            showsDisclosure ? "第 1 步：先了解数据边界，再查找显示器。" : "其余设置将在后续切片接入。"
-        Self.search(identifier: "settings.firstRun.blocks", from: settings)?.isHidden = !showsDisclosure
-        Self.search(identifier: "settings.firstRunDisclosure.scroll", from: settings)?.isHidden = !showsDisclosure
+            showsResetProgress ? "正在清除本机 UsageInk 数据与偏好，请稍候。" : "第 1 步：先了解数据边界，再查找显示器。"
+        Self.search(identifier: "settings.firstRun.blocks", from: settings)?.isHidden = !showsDisclosure || showsResetProgress
+        Self.search(identifier: "settings.firstRunDisclosure.scroll", from: settings)?.isHidden = !showsDisclosure || showsResetProgress
         let continueButton = Self.search(identifier: "settings.firstRun.continue", from: settings) as? NSButton
-        continueButton?.isHidden = !showsDisclosure
+        continueButton?.isHidden = !showsDisclosure || showsResetProgress
         continueButton?.isEnabled = showsDisclosure && snapshot.binding == .unbound
     }
 
@@ -1115,7 +1325,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         Self.search(identifier: "contentStyle.onboarding", from: contentStyle)?.isHidden = !showsStyle
         Self.search(identifier: "contentStyle.result", from: contentStyle)?.isHidden = !showsResult
         if !showsStyle && !showsResult {
-            contentStylePage.apply(snapshot)
             return
         }
         if let onboarding = Self.search(identifier: "contentStyle.onboarding", from: contentStyle) {
@@ -1147,6 +1356,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         continueButton?.isEnabled = onboardingPhase == .style
             && Self.isOnboardingReady(snapshot)
             && snapshot.isPersistenceWritable
+            && preferencesCoordinator.canRequestDisplayStyle
         let working = Self.search(identifier: "onboarding.style.working", from: view) as? NSTextField
         switch onboardingPhase {
         case .awaitingStyleSave:
@@ -1559,6 +1769,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc func findAndBindDisplay() {
+        guard canRequestFindAndBind else { return }
         if onboardingPhase == .privacy {
             onboardingPhase = .bind
             selectedCandidateIdentifier = nil
@@ -1656,6 +1867,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         onboardingPhase = .inactive
         onboardingStyleSaveFailure = nil
         observedSelectedStyleRefresh = false
+        refreshPreferenceGates()
         selectSection(.overview)
         if let snapshot {
             updateContentStyle(snapshot)

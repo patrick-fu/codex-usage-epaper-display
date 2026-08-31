@@ -111,7 +111,6 @@ final class ShellLaunchTests: XCTestCase {
             "Display Style",
             "Configure Wakeup Pin…",
             "Rebuild Local Metrics…",
-            "Reset UsageInk Data…",
         ])
         XCTAssertFalse(display.items[0].isEnabled)
         XCTAssertFalse(display.items[1].isHidden)
@@ -133,7 +132,9 @@ final class ShellLaunchTests: XCTestCase {
             "Refresh Now", "Find and Bind Display…", "Unbind Display…",
             "Configure Wakeup Pin…", "Rebuild Local Metrics…", "Reset UsageInk Data…",
         ] {
-            let item = try XCTUnwrap(display.item(withTitle: title))
+            let item = title == "Reset UsageInk Data…"
+                ? try XCTUnwrap(app.item(withTitle: title))
+                : try XCTUnwrap(display.item(withTitle: title))
             XCTAssertNotNil(item.action, title)
             XCTAssertTrue(item.target === delegate, "\(title) target \(String(describing: item.target))")
         }
@@ -159,6 +160,139 @@ final class ShellLaunchTests: XCTestCase {
             display.item(withTitle: "Display Style")?.submenu?.items.map(\.state),
             [.on, .off, .off]
         )
+    }
+
+    func testSnapshotSinkAppliesEverySnapshotInFIFOOrderWithoutMainThreadDeadlock() async {
+        let applied = expectation(description: "all snapshots applied")
+        applied.expectedFulfillmentCount = 3
+        var summaries: [String] = []
+        let sink = MainSnapshotSink { snapshot in
+            summaries.append(snapshot.statusSummary)
+            applied.fulfill()
+        }
+        let snapshots = ["A", "B", "C"].map { summary in
+            RuntimeSnapshot(
+                statusSummary: summary,
+                binding: .unbound,
+                displayStyle: .quotaFocus,
+                hasReadyWakeupConfiguration: false
+            )
+        }
+
+        sink.publish(snapshots[0])
+        DispatchQueue.global().async {
+            sink.publish(snapshots[1])
+            sink.publish(snapshots[2])
+        }
+        await fulfillment(of: [applied], timeout: 2)
+        XCTAssertEqual(summaries, ["A", "B", "C"])
+    }
+
+    func testProductionDisplayStyleAndResetMenuItemsUseGlobalPreferenceGate() throws {
+        let delegate = try AppLaunchSupport.bootstrapShell(includeLegacyStatusMenu: false)
+        let controller = delegate.mainWindowController!
+        let box = ShellCommandBox()
+        controller.submit = { box.commands.append($0) }
+        let productionPreferenceSubmit = controller.submitPreferenceMutation
+        defer {
+            controller.submit = { [runtime = delegate.runtime!] command in runtime.submit(command) }
+            controller.submitPreferenceMutation = productionPreferenceSubmit
+            delegate.confirmations = AlertConfirmationPrompt()
+        }
+        var snapshot = Self.unboundLaunchSnapshot
+        finishOnboardingIfNeeded(controller, snapshot: &snapshot)
+        XCTAssertFalse(controller.isOnboardingActive)
+        box.commands.removeAll()
+        controller.submitPreferenceMutation = { command, id in
+            box.commands.append(command)
+            box.preferenceMutationID = id
+            switch command {
+            case .savePreferences: box.preferenceOperation = .savePreferences
+            case .setDisplayStyle: box.preferenceOperation = .setDisplayStyle
+            case .resetUsageInkData: box.preferenceOperation = .reset
+            default: XCTFail("unexpected tagged command: \(command)")
+            }
+        }
+
+        let display = try XCTUnwrap(NSApp.mainMenu?.item(withTitle: "Display")?.submenu)
+        let styleMenu = try XCTUnwrap(display.item(withTitle: "Display Style")?.submenu)
+        XCTAssertFalse(display.autoenablesItems)
+        XCTAssertFalse(styleMenu.autoenablesItems)
+        delegate.updateDisplayMenu(snapshot)
+        let balanced = try XCTUnwrap(styleMenu.item(withTitle: "Balanced"))
+        let find = try XCTUnwrap(display.item(withTitle: "Find and Bind Display…"))
+        let rebuild = try XCTUnwrap(display.item(withTitle: "Rebuild Local Metrics…"))
+        let app = try XCTUnwrap(NSApp.mainMenu?.item(withTitle: "UsageInk")?.submenu)
+        let reset = try XCTUnwrap(app.item(withTitle: "Reset UsageInk Data…"))
+        let prompt = ShellMenuPrompt()
+        prompt.reset = true
+        delegate.confirmations = prompt
+        XCTAssertTrue(balanced.isEnabled)
+        styleMenu.performActionForItem(at: try XCTUnwrap(styleMenu.items.firstIndex(of: balanced)))
+        XCTAssertEqual(box.commands, [.setDisplayStyle(.balanced)])
+        XCTAssertFalse(balanced.isEnabled)
+        XCTAssertTrue(
+            NSApp.sendAction(try XCTUnwrap(reset.action), to: reset.target, from: reset),
+            "selector exists even though the item is disabled"
+        )
+        XCTAssertEqual(prompt.resetRequests, 0, "pending guard must run before destructive confirmation")
+
+        controller.apply(snapshot)
+        XCTAssertFalse(balanced.isEnabled, "old snapshot must keep the production menu gate closed")
+
+        var failedStyle = snapshot
+        failedStyle.storageClassification = .stateWriteFailed
+        controller.apply(failedStyle)
+        XCTAssertFalse(balanced.isEnabled, "an unrelated shared failure cannot release the tagged command")
+        XCTAssertFalse(reset.isEnabled)
+        controller.apply(box.tagged(failedStyle, outcome: .failed))
+        XCTAssertTrue(balanced.isEnabled)
+        XCTAssertTrue(reset.isEnabled, "matching failure releases every preference owner")
+        styleMenu.performActionForItem(at: try XCTUnwrap(styleMenu.items.firstIndex(of: balanced)))
+        XCTAssertEqual(box.commands, [.setDisplayStyle(.balanced), .setDisplayStyle(.balanced)])
+        XCTAssertFalse(balanced.isEnabled)
+
+        snapshot.preferences.displayStyle = .balanced
+        snapshot.displayStyle = .balanced
+        controller.apply(box.tagged(snapshot))
+        XCTAssertTrue(balanced.isEnabled)
+
+        XCTAssertTrue(reset.isEnabled)
+        app.performActionForItem(at: try XCTUnwrap(app.items.firstIndex(of: reset)))
+        XCTAssertEqual(box.commands.last, .resetUsageInkData)
+        XCTAssertEqual(prompt.resetRequests, 1)
+        XCTAssertFalse(reset.isEnabled)
+        XCTAssertFalse(balanced.isEnabled)
+        XCTAssertFalse(find.isEnabled)
+        XCTAssertFalse(rebuild.isEnabled)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(find.action), to: find.target, from: find))
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(rebuild.action), to: rebuild.target, from: rebuild))
+        XCTAssertEqual(prompt.rebuildRequests, 0)
+        XCTAssertEqual(box.commands.last, .resetUsageInkData)
+
+        controller.apply(snapshot)
+        XCTAssertFalse(reset.isEnabled)
+        var failedReset = snapshot
+        failedReset.storageClassification = .stateWriteFailed
+        controller.apply(failedReset)
+        XCTAssertFalse(reset.isEnabled, "unrelated failure cannot resolve reset")
+        controller.apply(box.tagged(failedReset, outcome: .failed))
+        XCTAssertTrue(reset.isEnabled, "matching reset failure restores the prior phase")
+        XCTAssertTrue(balanced.isEnabled, "matching failure releases other preference owners")
+        controller.apply(box.tagged(failedReset, outcome: .failed))
+        XCTAssertTrue(reset.isEnabled, "a repeated receipt cannot consume reset completion twice")
+        app.performActionForItem(at: try XCTUnwrap(app.items.firstIndex(of: reset)))
+        XCTAssertEqual(box.commands.suffix(2), [.resetUsageInkData, .resetUsageInkData])
+        XCTAssertEqual(prompt.resetRequests, 2)
+        XCTAssertFalse(reset.isEnabled)
+
+        snapshot.preferences = .default
+        snapshot.displayStyle = .quotaFocus
+        snapshot.showsFirstRunDisclosure = true
+        snapshot.shouldPresentSettingsOnLaunch = true
+        controller.apply(box.tagged(snapshot))
+        XCTAssertFalse(reset.isEnabled)
+        XCTAssertFalse(balanced.isEnabled)
     }
 
     func testStatusItemExposesSpecifiedUnboundMenuSkeleton() throws {
@@ -357,6 +491,54 @@ final class ShellLaunchTests: XCTestCase {
         (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
     }
 
+    private func finishOnboardingIfNeeded(
+        _ controller: MainWindowController,
+        snapshot: inout RuntimeSnapshot
+    ) {
+        for _ in 0..<6 where controller.isOnboardingActive {
+            controller.showSettings()
+            (controller.view(withIdentifier: "settings.firstRun.continue") as? NSButton)?.performClick(nil)
+            if let retry = controller.view(withIdentifier: "onboarding.result.retryBind") as? NSButton,
+               !retry.isHidden {
+                retry.performClick(nil)
+                snapshot.binding = .unbound
+                snapshot.bleLink = .unbound
+                controller.apply(snapshot)
+            }
+            snapshot.showsFirstRunDisclosure = false
+            snapshot.shouldPresentSettingsOnLaunch = false
+            snapshot.binding = .bound
+            snapshot.bleLink = .ready
+            snapshot.boundDisplayName = "Menu Test"
+            snapshot.previewInput = DisplayFrameFixtures.input()
+            controller.apply(snapshot)
+            let stylePairs: [(DisplayStyle, String)] = [
+                (.balanced, "onboarding.style.balanced"),
+                (.quotaFocus, "onboarding.style.quotaFocus"),
+                (.activityFocus, "onboarding.style.activityFocus"),
+            ]
+            if let selected = stylePairs.first(where: { pair in
+                (controller.view(withIdentifier: pair.1) as? NSButton)?.state == .on
+            }) {
+                snapshot.preferences.displayStyle = selected.0
+                snapshot.displayStyle = selected.0
+            }
+            (controller.view(withIdentifier: "onboarding.style.continue") as? NSButton)?.performClick(nil)
+            snapshot.isRefreshActive = true
+            controller.apply(snapshot)
+            snapshot.isRefreshActive = false
+            snapshot.panelTrust = .assumed
+            controller.apply(snapshot)
+            (controller.view(withIdentifier: "onboarding.result.openOverview") as? NSButton)?.performClick(nil)
+        }
+        snapshot.binding = .unbound
+        snapshot.bleLink = .unbound
+        snapshot.panelTrust = .invalid
+        snapshot.boundDisplayName = nil
+        snapshot.previewInput = nil
+        controller.apply(snapshot)
+    }
+
     private static var unboundLaunchSnapshot: RuntimeSnapshot {
         RuntimeSnapshot(
             statusSummary: "— · Local activity unknown",
@@ -378,4 +560,45 @@ final class ShellLaunchTests: XCTestCase {
         poll()
         wait(for: [populated], timeout: 3.0)
     }
+}
+
+@MainActor
+private final class ShellCommandBox {
+    var commands: [RuntimeCommand] = []
+    var preferenceMutationID: UUID?
+    var preferenceOperation: PreferenceMutationOperation?
+
+    func tagged(
+        _ snapshot: RuntimeSnapshot,
+        outcome: PreferenceMutationOutcome = .committed
+    ) -> RuntimeSnapshot {
+        var result = snapshot
+        if let id = preferenceMutationID, let operation = preferenceOperation {
+            result.preferenceMutationReceipt = PreferenceMutationReceipt(
+                id: id,
+                operation: operation,
+                outcome: outcome
+            )
+        }
+        return result
+    }
+}
+
+@MainActor
+private final class ShellMenuPrompt: ConfirmationPrompting {
+    var reset = false
+    var rebuild = true
+    private(set) var resetRequests = 0
+    private(set) var rebuildRequests = 0
+    func confirmUnbindDisplay() -> Bool { false }
+    func confirmRebuildLocalMetrics() -> Bool {
+        rebuildRequests += 1
+        return rebuild
+    }
+    func confirmResetUsageInkData() -> Bool {
+        resetRequests += 1
+        return reset
+    }
+    func requestWakeupPinValue(current: UInt8) -> UInt8? { nil }
+    func confirmWakeupPinChange(from old: UInt8, to new: UInt8) -> Bool { false }
 }

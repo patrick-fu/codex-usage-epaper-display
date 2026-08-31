@@ -177,11 +177,20 @@ final class RuntimePersistenceTests: XCTestCase {
         var attempted = DisplayPreferences.default
         attempted.title = "INK BOARD"
         attempted.displayStyle = .balanced
-        runtime.submit(.savePreferences(attempted))
+        let receiptID = UUID()
+        runtime.submit(.savePreferences(attempted), preferenceMutationID: receiptID)
         wait(for: [saved], timeout: 1.0)
         XCTAssertEqual(box.snapshot?.preferences.title, "DESK")
         XCTAssertEqual(box.snapshot?.displayStyle, .quotaFocus)
         XCTAssertEqual(box.snapshot?.storageClassification, .stateWriteFailed)
+        XCTAssertEqual(
+            box.snapshot?.preferenceMutationReceipt,
+            PreferenceMutationReceipt(
+                id: receiptID,
+                operation: .savePreferences,
+                outcome: .failed
+            )
+        )
 
         switch PersistenceStore(root: root).load() {
         case .loaded(let loaded):
@@ -190,6 +199,44 @@ final class RuntimePersistenceTests: XCTestCase {
         default:
             XCTFail("durable state must remain")
         }
+    }
+
+    func testPreferenceMutationReceiptAppearsOnlyOnImmediatePostCommandSnapshot() throws {
+        let root = try makeRoot()
+        let box = SnapshotBox()
+        let started = expectation(description: "start")
+        let saved = expectation(description: "saved")
+        let ordinary = expectation(description: "ordinary")
+        let runtime = UsageInkRuntime(language: .english, store: PersistenceStore(root: root)) { snapshot in
+            let count = box.append(snapshot)
+            switch count {
+            case 1: started.fulfill()
+            case 2: saved.fulfill()
+            case 3: ordinary.fulfill()
+            default: break
+            }
+        }
+        runtime.start()
+        wait(for: [started], timeout: 1.0)
+        XCTAssertNil(box.snapshot?.preferenceMutationReceipt)
+
+        var preferences = DisplayPreferences.default
+        preferences.title = "RECEIPT"
+        let receiptID = UUID()
+        runtime.submit(.savePreferences(preferences), preferenceMutationID: receiptID)
+        wait(for: [saved], timeout: 1.0)
+        XCTAssertEqual(
+            box.snapshot?.preferenceMutationReceipt,
+            PreferenceMutationReceipt(
+                id: receiptID,
+                operation: .savePreferences,
+                outcome: .committed
+            )
+        )
+
+        runtime.submit(.refreshSources)
+        wait(for: [ordinary], timeout: 1.0)
+        XCTAssertNil(box.snapshot?.preferenceMutationReceipt)
     }
 
     private func makeRoot() throws -> URL {

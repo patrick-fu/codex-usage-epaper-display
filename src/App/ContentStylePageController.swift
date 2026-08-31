@@ -4,6 +4,7 @@ import AppKit
 final class ContentStylePageController: NSObject {
     let rootView = NSView()
     var submit: ((RuntimeCommand) -> Void)?
+    var requestPreferencesSave: ((DisplayPreferences) -> DisplayPreferences?)?
 
     private let style = ContentStylePageController.popUp(
         identifier: "contentStyle.style",
@@ -52,19 +53,64 @@ final class ContentStylePageController: NSObject {
     private var moduleButtons: [String: NSButton] = [:]
     private var state = ContentStyleDraftState()
     private var snapshot: RuntimeSnapshot?
+    private var externalPreferenceGate = true
+    private var isAwaitingExternalReset = false
 
     override init() {
         super.init()
         build()
     }
 
-    func apply(_ snapshot: RuntimeSnapshot) {
+    func apply(
+        _ snapshot: RuntimeSnapshot,
+        saveResolution: PreferencesSaveCoordinator.Resolution? = nil
+    ) {
+        if isAwaitingExternalReset {
+            self.snapshot = snapshot
+            render()
+            return
+        }
         if state.committed != nil {
             collectDraft()
         }
         self.snapshot = snapshot
+        let saveSucceeded: Bool?
+        switch saveResolution {
+        case .acknowledged(.contentStyle): saveSucceeded = true
+        case .failed(.contentStyle): saveSucceeded = false
+        default: saveSucceeded = nil
+        }
+        state.apply(snapshot, saveSucceeded: saveSucceeded)
+        applyDraftToControls()
+        render()
+    }
+
+    func setExternalPreferenceGate(_ isOpen: Bool) {
+        externalPreferenceGate = isOpen
+        render()
+    }
+
+    func prepareForExternalReset() {
+        isAwaitingExternalReset = true
+        state = ContentStyleDraftState()
+        if var snapshot {
+            snapshot.preferences = .default
+            snapshot.displayStyle = DisplayPreferences.default.displayStyle
+            self.snapshot = snapshot
+            state.apply(snapshot)
+        }
+        applyDraftToControls()
+        validationField.isHidden = true
+        render()
+    }
+
+    func completeExternalReset(_ snapshot: RuntimeSnapshot, succeeded: Bool) {
+        isAwaitingExternalReset = false
+        self.snapshot = snapshot
+        state = ContentStyleDraftState()
         state.apply(snapshot)
         applyDraftToControls()
+        validationField.isHidden = true
         render()
     }
 
@@ -319,9 +365,9 @@ final class ContentStylePageController: NSObject {
 
     private func render() {
         for control in editableControls {
-            control.isEnabled = state.canEdit
+            control.isEnabled = state.canEdit && !isAwaitingExternalReset
         }
-        saveButton.isEnabled = state.canSave
+        saveButton.isEnabled = state.canSave && externalPreferenceGate
         discardButton.isEnabled = !state.isAwaitingSaveAcknowledgement && (state.isDirty || !state.isWritable)
         if let classification = state.storageClassification,
            let text = StorageStatusCopy.bilingual(for: classification) {
@@ -365,12 +411,24 @@ final class ContentStylePageController: NSObject {
 
     @objc private func save() {
         collectDraft()
-        guard state.canSave else { return }
+        guard state.canSave, externalPreferenceGate else { return }
         do {
             let preferences = try state.validatedForSave()
-            state.beginSave(preferences)
+            let accepted: DisplayPreferences
+            if let requestPreferencesSave {
+                guard let candidate = requestPreferencesSave(preferences) else {
+                    render()
+                    return
+                }
+                accepted = candidate
+            } else {
+                accepted = preferences
+            }
+            state.beginSave(accepted)
             validationField.isHidden = true
-            submit?(.savePreferences(preferences))
+            if requestPreferencesSave == nil {
+                submit?(.savePreferences(preferences))
+            }
             render()
         } catch {
             validationField.stringValue = Self.validationCopy

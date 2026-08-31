@@ -24,7 +24,7 @@ struct ContentStyleDraftState {
         canEdit && isDirty
     }
 
-    mutating func apply(_ snapshot: RuntimeSnapshot) {
+    mutating func apply(_ snapshot: RuntimeSnapshot, saveSucceeded: Bool? = nil) {
         isWritable = snapshot.isPersistenceWritable
         storageClassification = snapshot.storageClassification
         guard let previousCommitted = committed else {
@@ -35,12 +35,13 @@ struct ContentStyleDraftState {
 
         if pending != nil {
             if !pendingFailed {
-                if snapshot.storageClassification == .stateWriteFailed || !snapshot.isPersistenceWritable {
+                if saveSucceeded == false {
                     pendingFailed = true
                     return
                 }
 
-                if let pending, snapshot.preferences == pending {
+                if saveSucceeded == true {
+                    assert(snapshot.preferences == pending)
                     committed = snapshot.preferences
                     draft = snapshot.preferences
                     self.pending = nil

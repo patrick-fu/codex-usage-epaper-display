@@ -57,9 +57,23 @@ final class MainWindowControllerTests: XCTestCase {
 
         XCTAssertEqual(controller.selectedSection, .settings)
         XCTAssertTrue(controller.hostedWindow === firstWindow)
+        let firstRunTitle = try XCTUnwrap(
+            controller.view(withIdentifier: "settings.firstRun.title") as? NSTextField
+        )
+        XCTAssertEqual(firstRunTitle.stringValue, "UsageInk 如何处理数据")
+        XCTAssertEqual(firstRunTitle.accessibilityIdentifier(), "settings.firstRun.title")
+        XCTAssertFalse(firstRunTitle.accessibilityLabel()?.isEmpty ?? true)
+        let firstRunSummary = try XCTUnwrap(
+            controller.view(withIdentifier: "settings.firstRun.summary") as? NSTextField
+        )
+        XCTAssertEqual(firstRunSummary.accessibilityIdentifier(), "settings.firstRun.summary")
+        XCTAssertFalse(firstRunSummary.accessibilityLabel()?.isEmpty ?? true)
+        let windowContent = try XCTUnwrap(controller.hostedWindow?.contentView)
+        XCTAssertEqual(Self.count(identifier: "settings.firstRun.title", in: windowContent), 1)
+        XCTAssertEqual(Self.count(identifier: "section.settings.title", in: windowContent), 1)
         XCTAssertEqual(
             (controller.view(withIdentifier: "section.settings.title") as? NSTextField)?.stringValue,
-            "UsageInk 如何处理数据"
+            "运行时与本地状态"
         )
         for identifier in [
             "settings.firstRun.localRead",
@@ -820,7 +834,12 @@ final class MainWindowControllerTests: XCTestCase {
         for section in MainWindowSection.allCases {
             controller.selectSection(section)
             let identifier = "section.\(section.rawValue).title"
-            let expectedTitle = section == .sources ? "账户与本机活动" : section.title
+            let expectedTitle: String
+            switch section {
+            case .sources: expectedTitle = "账户与本机活动"
+            case .settings: expectedTitle = "运行时与本地状态"
+            default: expectedTitle = section.title
+            }
             XCTAssertEqual((controller.view(withIdentifier: identifier) as? NSTextField)?.stringValue, expectedTitle)
         }
     }
@@ -1146,6 +1165,7 @@ final class MainWindowControllerTests: XCTestCase {
         controller.selectSection(.contentStyle)
         let box = CommandBox()
         controller.submit = { box.commands.append($0) }
+        capturePreferenceMutations(from: controller, in: box)
 
         let style = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.style") as? NSPopUpButton)
         style.selectItem(at: 2)
@@ -1318,6 +1338,7 @@ final class MainWindowControllerTests: XCTestCase {
         controller.selectSection(.contentStyle)
         let box = CommandBox()
         controller.submit = { box.commands.append($0) }
+        capturePreferenceMutations(from: controller, in: box)
         let style = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.style") as? NSPopUpButton)
         let title = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.title") as? NSTextField)
         let save = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.save") as? NSButton)
@@ -1347,8 +1368,8 @@ final class MainWindowControllerTests: XCTestCase {
         XCTAssertEqual(style.titleOfSelectedItem, "Activity Focus")
         XCTAssertEqual(title.stringValue, "KEEP DRAFT")
         snapshot.preferences = pending
-        snapshot.storageClassification = nil
-        controller.apply(snapshot)
+        snapshot.storageClassification = .stateWriteFailed
+        controller.apply(box.tagged(snapshot))
         XCTAssertFalse(save.isEnabled)
         XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "contentStyle.discard") as? NSButton).isEnabled)
         for identifier in Self.contentStyleEditableControlIdentifiers {
@@ -1359,7 +1380,7 @@ final class MainWindowControllerTests: XCTestCase {
         _ = title.sendAction(title.action, to: title.target)
         save.performClick(nil)
         snapshot.storageClassification = .stateWriteFailed
-        controller.apply(snapshot)
+        controller.apply(box.tagged(snapshot, outcome: .failed))
         XCTAssertEqual(title.stringValue, "RETRY DRAFT")
         XCTAssertTrue(save.isEnabled)
         for identifier in Self.contentStyleEditableControlIdentifiers {
@@ -1376,8 +1397,8 @@ final class MainWindowControllerTests: XCTestCase {
             return XCTFail("expected retry save")
         }
         snapshot.preferences = retried
-        snapshot.storageClassification = .stateWriteFailed
-        controller.apply(snapshot)
+        snapshot.storageClassification = nil
+        controller.apply(box.tagged(snapshot, outcome: .failed))
         XCTAssertEqual(title.stringValue, "RETRY DRAFT")
         XCTAssertTrue(save.isEnabled, "writeFailed 不能伪装成 pending ack，即使 snapshot 恰好等于 pending")
         title.stringValue = "AFTER FAILURE"
@@ -1397,6 +1418,7 @@ final class MainWindowControllerTests: XCTestCase {
         controller.selectSection(.contentStyle)
         let box = CommandBox()
         controller.submit = { box.commands.append($0) }
+        capturePreferenceMutations(from: controller, in: box)
         let style = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.style") as? NSPopUpButton)
         let title = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.title") as? NSTextField)
         let save = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.save") as? NSButton)
@@ -1418,7 +1440,7 @@ final class MainWindowControllerTests: XCTestCase {
         }
 
         snapshot.storageClassification = .stateWriteFailed
-        controller.apply(snapshot)
+        controller.apply(box.tagged(snapshot, outcome: .failed))
         XCTAssertTrue(save.isEnabled)
         XCTAssertTrue(discard.isEnabled)
         XCTAssertTrue(title.isEnabled)
@@ -1462,6 +1484,7 @@ final class MainWindowControllerTests: XCTestCase {
         controller.selectSection(.contentStyle)
         let box = CommandBox()
         controller.submit = { box.commands.append($0) }
+        capturePreferenceMutations(from: controller, in: box)
         let style = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.style") as? NSPopUpButton)
         let title = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.title") as? NSTextField)
         let save = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.save") as? NSButton)
@@ -1476,7 +1499,7 @@ final class MainWindowControllerTests: XCTestCase {
 
         snapshot.isPersistenceWritable = false
         snapshot.storageClassification = .stateVersionUnsupported
-        controller.apply(snapshot)
+        controller.apply(box.tagged(snapshot, outcome: .failed))
         XCTAssertFalse(title.isEnabled)
         XCTAssertFalse(save.isEnabled)
         XCTAssertTrue(discard.isEnabled)
@@ -1618,6 +1641,8 @@ final class MainWindowControllerTests: XCTestCase {
         activity.performClick(nil)
         try XCTUnwrap(controller.view(withIdentifier: "onboarding.style.continue") as? NSButton)
             .performClick(nil)
+        XCTAssertFalse(controller.canRequestReset, "awaitingStyleSave cannot interleave reset")
+        XCTAssertFalse(controller.requestReset())
         XCTAssertEqual(
             box.commands,
             [.findAndBindDisplay, .bindDisplay(candidate.identifier), .setDisplayStyle(.activityFocus)]
@@ -1626,6 +1651,8 @@ final class MainWindowControllerTests: XCTestCase {
         snapshot.preferences.displayStyle = .activityFocus
         snapshot.displayStyle = .activityFocus
         controller.apply(snapshot)
+        XCTAssertFalse(controller.canRequestReset, "awaitingRefresh cannot interleave reset")
+        XCTAssertFalse(controller.requestReset())
         XCTAssertEqual(
             box.commands,
             [
@@ -2159,6 +2186,310 @@ final class MainWindowControllerTests: XCTestCase {
         )
     }
 
+    func testRegularSettingsIsMutuallyExclusiveWithFirstRunAndRoutesPathSaveThroughGlobalGate() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.preferences.customCodexPath = "/old/codex"
+        let controller = MainWindowController(snapshot: snapshot)
+        defer { controller.hostedWindow?.orderOut(nil) }
+        controller.selectSection(.settings)
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+        capturePreferenceMutations(from: controller, in: box)
+
+        XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "settings.regular")).isHidden)
+        XCTAssertTrue(try XCTUnwrap(controller.view(withIdentifier: "settings.firstRun")).isHidden)
+        try XCTUnwrap(controller.view(withIdentifier: "settings.codex.mode.custom") as? NSButton)
+            .performClick(nil)
+        let path = try XCTUnwrap(
+            controller.view(withIdentifier: "settings.customCodexPath") as? NSTextField
+        )
+        path.stringValue = "/new/codex"
+        NSApp.sendAction(try XCTUnwrap(path.action), to: path.target, from: path)
+        let save = try XCTUnwrap(controller.view(withIdentifier: "settings.action.save") as? NSButton)
+        save.performClick(nil)
+        var expected = snapshot.preferences
+        expected.customCodexPath = "/new/codex"
+        XCTAssertEqual(box.commands, [.savePreferences(expected)])
+        XCTAssertFalse(controller.canMutatePreferences)
+
+        controller.apply(snapshot)
+        XCTAssertFalse(controller.canMutatePreferences)
+        snapshot.preferences = expected
+        snapshot.storageClassification = .stateWriteFailed
+        controller.apply(box.tagged(snapshot))
+        XCTAssertTrue(controller.canMutatePreferences)
+        XCTAssertFalse(save.isEnabled, "authoritative committed receipt must settle the page pending state")
+    }
+
+    func testSettingsResetClearsBothRAMDraftsAndOldSnapshotDoesNotUnlockGate() throws {
+        let prompt = ScriptedMainWindowPrompt()
+        prompt.reset = true
+        var snapshot = Self.unknownSnapshot
+        snapshot.preferences.customCodexPath = "/old/codex"
+        let controller = MainWindowController(snapshot: snapshot, confirmations: prompt)
+        defer { controller.hostedWindow?.orderOut(nil) }
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+        capturePreferenceMutations(from: controller, in: box)
+        controller.selectSection(.contentStyle)
+        let title = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.title") as? NSTextField)
+        title.stringValue = "DIRTY"
+        NSApp.sendAction(try XCTUnwrap(title.action), to: title.target, from: title)
+
+        controller.selectSection(.settings)
+        try XCTUnwrap(controller.view(withIdentifier: "settings.action.reset") as? NSButton)
+            .performClick(nil)
+
+        XCTAssertEqual(box.commands, [.resetUsageInkData])
+        XCTAssertFalse(controller.canMutatePreferences)
+        XCTAssertEqual(title.stringValue, DisplayPreferences.default.title)
+        controller.apply(snapshot)
+        XCTAssertFalse(controller.canMutatePreferences)
+        XCTAssertEqual(
+            title.stringValue,
+            DisplayPreferences.default.title,
+            "old snapshot must not restore the cleared RAM draft"
+        )
+        snapshot.preferences = .default
+        snapshot.showsFirstRunDisclosure = true
+        snapshot.shouldPresentSettingsOnLaunch = true
+        controller.apply(box.tagged(snapshot))
+        XCTAssertFalse(controller.canMutatePreferences)
+        XCTAssertTrue(controller.isOnboardingActive)
+        XCTAssertEqual(controller.selectedSection, .settings)
+        XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "settings.firstRun")).isHidden)
+    }
+
+    func testSettingsPageUsesTypedFailureEvenWhenSnapshotLooksHealthyAndExact() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.preferences.customCodexPath = "/old/codex"
+        let controller = MainWindowController(snapshot: snapshot)
+        defer { controller.hostedWindow?.orderOut(nil) }
+        controller.selectSection(.settings)
+        let box = CommandBox()
+        capturePreferenceMutations(from: controller, in: box)
+        try XCTUnwrap(controller.view(withIdentifier: "settings.codex.mode.custom") as? NSButton)
+            .performClick(nil)
+        let path = try XCTUnwrap(
+            controller.view(withIdentifier: "settings.customCodexPath") as? NSTextField
+        )
+        let save = try XCTUnwrap(
+            controller.view(withIdentifier: "settings.action.save") as? NSButton
+        )
+        path.stringValue = "/retry/codex"
+        NSApp.sendAction(try XCTUnwrap(path.action), to: path.target, from: path)
+        save.performClick(nil)
+        snapshot.preferences.customCodexPath = "/retry/codex"
+
+        controller.apply(box.tagged(snapshot, outcome: .failed))
+
+        XCTAssertEqual(path.stringValue, "/retry/codex")
+        XCTAssertTrue(save.isEnabled)
+        XCTAssertTrue(controller.canRequestContentStyle)
+    }
+
+    func testResetFailureRestoresCommittedPreferencesInsteadOfLeavingDefaultDirtyDrafts() throws {
+        let prompt = ScriptedMainWindowPrompt()
+        prompt.reset = true
+        var snapshot = Self.unknownSnapshot
+        snapshot.preferences.title = "STORED"
+        snapshot.preferences.customCodexPath = "/stored/codex"
+        let controller = MainWindowController(snapshot: snapshot, confirmations: prompt)
+        defer { controller.hostedWindow?.orderOut(nil) }
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+        capturePreferenceMutations(from: controller, in: box)
+        controller.selectSection(.settings)
+        try XCTUnwrap(controller.view(withIdentifier: "settings.action.reset") as? NSButton)
+            .performClick(nil)
+        var failed = snapshot
+        failed.storageClassification = .stateWriteFailed
+        controller.apply(box.tagged(failed, outcome: .failed))
+
+        XCTAssertTrue(controller.canMutatePreferences)
+        XCTAssertTrue(controller.canRequestReset)
+        controller.selectSection(.contentStyle)
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "contentStyle.title") as? NSTextField)?.stringValue,
+            "STORED"
+        )
+        XCTAssertFalse(
+            try XCTUnwrap(controller.view(withIdentifier: "contentStyle.save") as? NSButton).isEnabled
+        )
+        controller.selectSection(.settings)
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "settings.customCodexPath") as? NSTextField)?.stringValue,
+            "/stored/codex"
+        )
+        XCTAssertFalse(
+            try XCTUnwrap(controller.view(withIdentifier: "settings.action.save") as? NSButton).isEnabled
+        )
+    }
+
+    func testOnboardingBlocksRegularSettingsAndDisplayStyleMutationSelectors() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.showsFirstRunDisclosure = true
+        let controller = MainWindowController(snapshot: snapshot)
+        defer { controller.hostedWindow?.orderOut(nil) }
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+        capturePreferenceMutations(from: controller, in: box)
+
+        XCTAssertTrue(controller.isOnboardingActive)
+        XCTAssertFalse(controller.requestDisplayStyle(.balanced))
+        XCTAssertFalse(controller.canRequestReset)
+        XCTAssertFalse(controller.requestReset(), "privacy already has the reset result shape")
+        controller.showOverview()
+        XCTAssertEqual(controller.selectedSection, .settings)
+        controller.showDisplayDiagnostics()
+        XCTAssertEqual(controller.selectedSection, .settings)
+        controller.selectSection(.overview)
+        XCTAssertEqual(controller.selectedSection, .settings)
+        controller.showSettings()
+        XCTAssertEqual(controller.selectedSection, .settings)
+        XCTAssertTrue(try XCTUnwrap(controller.view(withIdentifier: "settings.regular")).isHidden)
+        XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "settings.firstRun")).isHidden)
+        XCTAssertEqual(box.commands, [])
+    }
+
+    func testStylePhaseResetFreezesOnboardingThenAcknowledgesToPrivacyOrRestoresOnFailure() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.showsFirstRunDisclosure = true
+        let controller = MainWindowController(snapshot: snapshot)
+        defer { controller.hostedWindow?.orderOut(nil) }
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+        capturePreferenceMutations(from: controller, in: box)
+        try XCTUnwrap(controller.view(withIdentifier: "settings.firstRun.continue") as? NSButton)
+            .performClick(nil)
+        snapshot.showsFirstRunDisclosure = false
+        snapshot.binding = .bound
+        snapshot.bleLink = .ready
+        snapshot.previewInput = DisplayFrameFixtures.input()
+        controller.apply(snapshot)
+        let styleContinue = try XCTUnwrap(
+            controller.view(withIdentifier: "onboarding.style.continue") as? NSButton
+        )
+        let regularTitle = try XCTUnwrap(
+            controller.view(withIdentifier: "contentStyle.title") as? NSTextField
+        )
+        box.commands.removeAll()
+
+        XCTAssertTrue(controller.requestReset())
+        XCTAssertEqual(box.commands, [.resetUsageInkData])
+        XCTAssertFalse(controller.canRequestFindAndBind)
+        XCTAssertFalse(controller.canRequestRebuild)
+        controller.findAndBindDisplay()
+        XCTAssertFalse(controller.requestRebuild())
+        XCTAssertEqual(box.commands, [.resetUsageInkData])
+        XCTAssertEqual(controller.selectedSection, .settings)
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "settings.firstRun.title") as? NSTextField)?.stringValue,
+            "正在重置 UsageInk 数据"
+        )
+        XCTAssertFalse(regularTitle.isEnabled)
+        XCTAssertFalse(
+            try XCTUnwrap(
+                controller.view(withIdentifier: "settings.customCodexPath") as? NSTextField
+            ).isEnabled
+        )
+        styleContinue.performClick(nil)
+        XCTAssertEqual(box.commands, [.resetUsageInkData])
+        controller.apply(snapshot)
+        XCTAssertEqual(controller.selectedSection, .settings)
+
+        var failed = snapshot
+        failed.storageClassification = .stateWriteFailed
+        controller.apply(box.tagged(failed, outcome: .failed))
+        XCTAssertEqual(controller.selectedSection, .contentStyle)
+        XCTAssertTrue(controller.canRequestReset)
+        XCTAssertTrue(regularTitle.isEnabled)
+        XCTAssertTrue(styleContinue.isEnabled)
+        controller.apply(box.tagged(failed, outcome: .failed))
+        XCTAssertEqual(controller.selectedSection, .contentStyle)
+        XCTAssertTrue(controller.requestReset())
+        XCTAssertEqual(box.commands.last, .resetUsageInkData)
+
+        var acknowledged = snapshot
+        acknowledged.preferences = .default
+        acknowledged.displayStyle = .quotaFocus
+        acknowledged.binding = .unbound
+        acknowledged.bleLink = .unbound
+        acknowledged.showsFirstRunDisclosure = true
+        acknowledged.shouldPresentSettingsOnLaunch = true
+        controller.apply(box.tagged(acknowledged))
+        XCTAssertTrue(controller.isOnboardingActive)
+        XCTAssertEqual(controller.selectedSection, .settings)
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "settings.firstRun.title") as? NSTextField)?.stringValue,
+            "UsageInk 如何处理数据"
+        )
+    }
+
+    func testSettingsRebuildAndResetRequirePromptsThenUseMainWindowRoutes() throws {
+        let prompt = ScriptedMainWindowPrompt()
+        let controller = MainWindowController(snapshot: Self.unknownSnapshot, confirmations: prompt)
+        defer { controller.hostedWindow?.orderOut(nil) }
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+        capturePreferenceMutations(from: controller, in: box)
+        controller.selectSection(.settings)
+        let rebuild = try XCTUnwrap(controller.view(withIdentifier: "settings.action.rebuild") as? NSButton)
+        let reset = try XCTUnwrap(controller.view(withIdentifier: "settings.action.reset") as? NSButton)
+
+        rebuild.performClick(nil)
+        reset.performClick(nil)
+        XCTAssertEqual(box.commands, [])
+        prompt.rebuild = true
+        prompt.reset = true
+        rebuild.performClick(nil)
+        reset.performClick(nil)
+        XCTAssertEqual(box.commands, [.rebuildLocalMetrics, .resetUsageInkData])
+    }
+
+    func testContentStyleAndSettingsSavesRebaseAcrossBothOwnershipDirections() throws {
+        var snapshot = Self.unknownSnapshot
+        snapshot.preferences.customCodexPath = "/old/codex"
+        let controller = MainWindowController(snapshot: snapshot)
+        defer { controller.hostedWindow?.orderOut(nil) }
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+        capturePreferenceMutations(from: controller, in: box)
+
+        controller.selectSection(.contentStyle)
+        let title = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.title") as? NSTextField)
+        title.stringValue = "DESK"
+        NSApp.sendAction(try XCTUnwrap(title.action), to: title.target, from: title)
+        try XCTUnwrap(controller.view(withIdentifier: "contentStyle.save") as? NSButton).performClick(nil)
+        var styled = snapshot.preferences
+        styled.title = "DESK"
+        XCTAssertEqual(box.commands, [.savePreferences(styled)])
+        snapshot.preferences = styled
+        controller.apply(box.tagged(snapshot))
+
+        controller.selectSection(.settings)
+        try XCTUnwrap(controller.view(withIdentifier: "settings.codex.mode.custom") as? NSButton)
+            .performClick(nil)
+        let path = try XCTUnwrap(
+            controller.view(withIdentifier: "settings.customCodexPath") as? NSTextField
+        )
+        path.stringValue = "/new/codex"
+        NSApp.sendAction(try XCTUnwrap(path.action), to: path.target, from: path)
+        try XCTUnwrap(controller.view(withIdentifier: "settings.action.save") as? NSButton)
+            .performClick(nil)
+        styled.customCodexPath = "/new/codex"
+        XCTAssertEqual(box.commands.last, .savePreferences(styled))
+
+        snapshot.preferences = styled
+        controller.apply(box.tagged(snapshot))
+        controller.selectSection(.contentStyle)
+        title.stringValue = "SECOND"
+        NSApp.sendAction(try XCTUnwrap(title.action), to: title.target, from: title)
+        try XCTUnwrap(controller.view(withIdentifier: "contentStyle.save") as? NSButton).performClick(nil)
+        styled.title = "SECOND"
+        XCTAssertEqual(box.commands.last, .savePreferences(styled))
+    }
+
     private static var unknownSnapshot: RuntimeSnapshot {
         RuntimeSnapshot(
             statusSummary: "— · Local activity unknown",
@@ -2176,6 +2507,30 @@ final class MainWindowControllerTests: XCTestCase {
         "contentStyle.module.today", "contentStyle.module.weekTokens", "contentStyle.module.cache",
         "contentStyle.module.tps", "contentStyle.module.updated", "contentStyle.module.status",
     ]
+
+    private func capturePreferenceMutations(
+        from controller: MainWindowController,
+        in box: CommandBox
+    ) {
+        controller.submitPreferenceMutation = { command, id in
+            box.commands.append(command)
+            box.preferenceMutationID = id
+            switch command {
+            case .savePreferences: box.preferenceOperation = .savePreferences
+            case .setDisplayStyle: box.preferenceOperation = .setDisplayStyle
+            case .resetUsageInkData: box.preferenceOperation = .reset
+            default: XCTFail("unexpected tagged command: \(command)")
+            }
+        }
+    }
+
+    private static func count(identifier: String, in view: NSView) -> Int {
+        var result = view.identifier?.rawValue == identifier ? 1 : 0
+        for child in view.subviews {
+            result += count(identifier: identifier, in: child)
+        }
+        return result
+    }
 
     private func assertCard(
         _ controller: MainWindowController,
@@ -2225,11 +2580,30 @@ final class MainWindowControllerTests: XCTestCase {
 private final class CommandBox: @unchecked Sendable {
     var command: RuntimeCommand?
     var commands: [RuntimeCommand] = []
+    var preferenceMutationID: UUID?
+    var preferenceOperation: PreferenceMutationOperation?
+
+    func tagged(
+        _ snapshot: RuntimeSnapshot,
+        outcome: PreferenceMutationOutcome = .committed
+    ) -> RuntimeSnapshot {
+        var result = snapshot
+        if let id = preferenceMutationID, let operation = preferenceOperation {
+            result.preferenceMutationReceipt = PreferenceMutationReceipt(
+                id: id,
+                operation: operation,
+                outcome: outcome
+            )
+        }
+        return result
+    }
 }
 
 @MainActor
 private final class ScriptedMainWindowPrompt: ConfirmationPrompting {
     var unbind = false
+    var rebuild = false
+    var reset = false
     var requestedPin: UInt8?
     var confirmWakeup = false
     private(set) var requestedCurrentPin: UInt8?
@@ -2237,8 +2611,8 @@ private final class ScriptedMainWindowPrompt: ConfirmationPrompting {
     private(set) var confirmedTo: UInt8?
 
     func confirmUnbindDisplay() -> Bool { unbind }
-    func confirmRebuildLocalMetrics() -> Bool { false }
-    func confirmResetUsageInkData() -> Bool { false }
+    func confirmRebuildLocalMetrics() -> Bool { rebuild }
+    func confirmResetUsageInkData() -> Bool { reset }
 
     func requestWakeupPinValue(current: UInt8) -> UInt8? {
         requestedCurrentPin = current
