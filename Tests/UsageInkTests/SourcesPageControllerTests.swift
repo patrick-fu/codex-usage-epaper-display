@@ -238,16 +238,35 @@ final class SourcesPageControllerTests: XCTestCase {
             (controller.view(withIdentifier: "sources.card.account.status") as? NSTextField)?.stringValue,
             "请在 Codex 登录"
         )
+    }
+
+    func testMainWindowKeepsSourcesCardsWithinInitialVisibleContentWidth() throws {
+        let controller = MainWindowController(snapshot: Self.snapshot)
+        controller.selectSection(.sources)
 
         let window = try XCTUnwrap(controller.hostedWindow)
-        window.setFrame(NSRect(x: 0, y: 0, width: 1080, height: 820), display: false)
-        window.contentView?.layoutSubtreeIfNeeded()
+        let contentView = try XCTUnwrap(window.contentView)
+        contentView.layoutSubtreeIfNeeded()
+        XCTAssertEqual(contentView.bounds.width, 1_168, accuracy: 1)
         let scroll = try XCTUnwrap(controller.view(withIdentifier: "sources.scroll") as? NSScrollView)
+        let document = try XCTUnwrap(scroll.documentView)
+        document.layoutSubtreeIfNeeded()
         let account = try XCTUnwrap(controller.view(withIdentifier: "sources.card.account"))
         let local = try XCTUnwrap(controller.view(withIdentifier: "sources.card.activity"))
+        let visibleBounds = scroll.contentView.bounds
+        let accountRect = account.convert(account.bounds, to: scroll.contentView)
+        let localRect = local.convert(local.bounds, to: scroll.contentView)
+
         XCTAssertTrue(scroll.hasVerticalScroller)
-        XCTAssertEqual(account.frame.width, local.frame.width, accuracy: 1)
-        XCTAssertLessThanOrEqual(max(account.frame.maxX, local.frame.maxX), scroll.documentView?.bounds.maxX ?? 0)
+        XCTAssertFalse(scroll.hasHorizontalScroller)
+        XCTAssertEqual(document.frame.width, visibleBounds.width, accuracy: 1)
+        XCTAssertEqual(accountRect.width, localRect.width, accuracy: 1)
+        XCTAssertGreaterThan(accountRect.width, 300)
+        XCTAssertLessThan(accountRect.width, 500)
+        for rect in [accountRect, localRect] {
+            XCTAssertGreaterThanOrEqual(rect.minX, visibleBounds.minX)
+            XCTAssertLessThanOrEqual(rect.maxX, visibleBounds.maxX)
+        }
     }
 
     func testMainWindowForwardsBothSourcesCommandsThroughItsSubmitClosure() throws {

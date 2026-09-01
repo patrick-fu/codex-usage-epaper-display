@@ -243,6 +243,7 @@ final class AboutPageController: NSObject {
         disclosure.maximumNumberOfLines = 0
         disclosure.isSelectable = true
         disclosure.lineBreakMode = .byWordWrapping
+        disclosure.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let stack = NSStackView(views: [heading, disclosure])
         stack.orientation = .vertical
