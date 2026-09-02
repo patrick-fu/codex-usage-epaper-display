@@ -74,6 +74,7 @@ final class SourcesPageController: NSObject {
         scroll.setAccessibilityLabel("数据来源页面内容")
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
         scroll.documentView = document
         scroll.translatesAutoresizingMaskIntoConstraints = false
         rootView.addSubview(scroll)
@@ -106,7 +107,7 @@ final class SourcesPageController: NSObject {
         header.alignment = .leading
         header.spacing = 7
 
-        let account = makeCard(
+        let account = makeSourceSurface(
             identifier: "sources.card.account",
             title: "Codex Account",
             status: accountStatus,
@@ -115,14 +116,13 @@ final class SourcesPageController: NSObject {
                 ("account", "Account"), ("plan", "Plan"),
                 ("quota", "Quota"), ("reset", "Reset"),
             ],
-            actionTitle: "重新检查数据来源",
             actionIdentifier: "sources.action.refreshSources",
             action: #selector(refreshSources),
             button: refreshButton,
             actionNote: refreshNote,
             rows: &accountRows
         )
-        let local = makeCard(
+        let local = makeSourceSurface(
             identifier: "sources.card.activity",
             title: "本机 Codex 活动",
             status: localStatus,
@@ -131,62 +131,58 @@ final class SourcesPageController: NSObject {
                 ("today", "Local Today"), ("week", "Local This Week"),
                 ("cache", "Cache hit rate"), ("tps", "TPS"),
             ],
-            actionTitle: "重建本机指标",
             actionIdentifier: "sources.action.rebuildLocal",
             action: #selector(rebuildLocal),
             button: rebuildButton,
             actionNote: rebuildNote,
             rows: &localRows
         )
-        let cards = NSStackView(views: [account, local])
-        cards.orientation = .horizontal
-        cards.distribution = .fillEqually
-        cards.alignment = .top
-        cards.spacing = 16
 
-        let content = NSStackView(views: [header, cards])
+        let content = NSStackView(views: [header, account, local])
         content.orientation = .vertical
         content.alignment = .leading
-        content.spacing = 20
+        content.spacing = 18
         content.translatesAutoresizingMaskIntoConstraints = false
         document.addSubview(content)
+        let preferredWidth = content.widthAnchor.constraint(equalToConstant: 720)
+        preferredWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 32),
-            content.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -32),
+            content.centerXAnchor.constraint(equalTo: document.centerXAnchor),
             content.topAnchor.constraint(equalTo: document.topAnchor, constant: 24),
-            content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24),
+            content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -28),
+            content.leadingAnchor.constraint(greaterThanOrEqualTo: document.leadingAnchor, constant: 28),
+            content.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -28),
+            content.widthAnchor.constraint(lessThanOrEqualToConstant: 720),
+            preferredWidth,
             header.widthAnchor.constraint(equalTo: content.widthAnchor),
             detail.widthAnchor.constraint(lessThanOrEqualTo: header.widthAnchor),
-            cards.widthAnchor.constraint(equalTo: content.widthAnchor),
-            account.widthAnchor.constraint(equalTo: local.widthAnchor),
+            account.widthAnchor.constraint(equalTo: content.widthAnchor),
+            local.widthAnchor.constraint(equalTo: content.widthAnchor),
         ])
     }
 
-    private func makeCard(
+    private func makeSourceSurface(
         identifier: String,
         title: String,
         status: NSTextField,
         statusIdentifier: String,
         rowDefinitions: [(String, String)],
-        actionTitle: String,
         actionIdentifier: String,
         action: Selector,
         button: NSButton,
         actionNote: NSTextField,
         rows: inout [String: NSTextField]
-    ) -> NSView {
-        let card = SourcesPageCard()
-        card.identifier = NSUserInterfaceItemIdentifier(identifier)
-        card.setAccessibilityIdentifier(identifier)
-        card.setAccessibilityLabel(title)
-
-        let heading = NSTextField(labelWithString: title)
-        heading.font = .systemFont(ofSize: 16, weight: .semibold)
+    ) -> NativeGroupedSurface {
         status.identifier = NSUserInterfaceItemIdentifier(statusIdentifier)
         status.setAccessibilityIdentifier(statusIdentifier)
         status.font = .systemFont(ofSize: 13, weight: .medium)
+        status.alignment = .right
+        status.lineBreakMode = .byTruncatingTail
+        status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        status.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let rowViews: [NSView] = rowDefinitions.map { key, label in
+        var rowViews: [NSView] = [Self.valueRow(label: "状态", value: status)]
+        for (key, label) in rowDefinitions {
             let value = NSTextField(labelWithString: DisplayCopy.emDash)
             let valueIdentifier = "\(identifier).\(key)"
             value.identifier = NSUserInterfaceItemIdentifier(valueIdentifier)
@@ -195,56 +191,58 @@ final class SourcesPageController: NSObject {
             value.alignment = .right
             value.lineBreakMode = .byTruncatingTail
             value.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            value.setContentHuggingPriority(.defaultLow, for: .horizontal)
             rows[key] = value
-            let labelField = NSTextField(labelWithString: label)
-            labelField.textColor = .secondaryLabelColor
-            labelField.setContentCompressionResistancePriority(.required, for: .horizontal)
-            let row = NSStackView(views: [labelField, value])
-            row.orientation = .horizontal
-            row.distribution = .fill
-            row.spacing = 12
-            return row
+            rowViews.append(Self.valueRow(label: label, value: value))
         }
-        let separator = NSBox()
-        separator.boxType = .separator
-        button.title = actionTitle
+
         button.target = self
         button.action = action
         button.bezelStyle = .rounded
         button.identifier = NSUserInterfaceItemIdentifier(actionIdentifier)
         button.setAccessibilityIdentifier(actionIdentifier)
-        button.setAccessibilityLabel(actionTitle)
-        if actionIdentifier == "sources.action.refreshSources" {
-            button.setAccessibilityHelp(
-                "同时重新读取 Codex 账户与本机活动；不会登录或修改 Codex 账户。"
-            )
-        } else {
-            button.setAccessibilityHelp("确认后重建本机活动指标。")
-        }
-        actionNote.stringValue = actionIdentifier == "sources.action.refreshSources"
-            ? "同时重新读取 Codex 账户与本机活动，不会登录或修改 Codex 账户。"
-            : "会先请求确认，再从允许的本机来源重建指标。"
+        button.setContentHuggingPriority(.required, for: .horizontal)
         actionNote.textColor = .secondaryLabelColor
         actionNote.font = .systemFont(ofSize: 11)
         actionNote.maximumNumberOfLines = 3
-        let stack = NSStackView(views: [heading, status] + rowViews + [separator, button, actionNote])
+        actionNote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        rowViews.append(Self.actionRow(button: button, note: actionNote))
+
+        return NativeGroupedSurface(
+            title: title,
+            identifier: identifier,
+            accessibilityLabel: title,
+            rows: rowViews
+        )
+    }
+
+    private static func valueRow(label title: String, value: NSTextField) -> NSView {
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        label.textColor = .secondaryLabelColor
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        label.setContentCompressionResistancePriority(.required, for: .horizontal)
+        label.widthAnchor.constraint(equalToConstant: 128).isActive = true
+
+        let row = NSStackView(views: [label, value])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 12
+        row.edgeInsets = NSEdgeInsets(top: 7, left: 0, bottom: 7, right: 0)
+        return row
+    }
+
+    private static func actionRow(button: NSButton, note: NSTextField) -> NSView {
+        let stack = NSStackView(views: [button, note])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 10
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
-            separator.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            actionNote.widthAnchor.constraint(equalTo: stack.widthAnchor),
-        ])
-        for row in rowViews {
-            row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        }
-        return card
+        stack.spacing = 6
+        stack.edgeInsets = NSEdgeInsets(top: 7, left: 0, bottom: 7, right: 0)
+        stack.setHuggingPriority(.defaultLow, for: .horizontal)
+        note.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        note.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        note.trailingAnchor.constraint(equalTo: stack.trailingAnchor).isActive = true
+        return stack
     }
 
     @objc private func refreshSources() {
@@ -485,31 +483,5 @@ fileprivate struct SourcesPageProjection {
     private static func present(_ value: String?) -> String {
         guard let value, !value.isEmpty else { return DisplayCopy.emDash }
         return value
-    }
-}
-
-@MainActor
-private final class SourcesPageCard: NSView {
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        updateColors()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateColors()
-    }
-
-    private func updateColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-            layer?.borderColor = NSColor.separatorColor.cgColor
-        }
-        layer?.cornerRadius = 12
-        layer?.borderWidth = 1
     }
 }

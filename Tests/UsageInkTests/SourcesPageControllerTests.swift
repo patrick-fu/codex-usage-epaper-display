@@ -63,6 +63,23 @@ final class SourcesPageControllerTests: XCTestCase {
             detail.stringValue,
             "两张卡独立；任一异常不覆盖另一来源的可读状态；缺失值显示 —，不会当作 0。"
         )
+        for identifier in ["sources.card.account", "sources.card.activity"] {
+            let surface = try XCTUnwrap(find(identifier, in: controller.rootView), identifier)
+            XCTAssertTrue(surface is NativeGroupedSurface, identifier)
+            XCTAssertNotNil(find("\(identifier).body", in: surface), identifier)
+            XCTAssertEqual(
+                (find("\(identifier).title", in: surface) as? NSTextField)?.textColor,
+                .secondaryLabelColor
+            )
+        }
+        XCTAssertTrue(
+            try XCTUnwrap(find("sources.action.refreshSources", in: controller.rootView) as? NSButton)
+                .bezelStyle == .rounded
+        )
+        XCTAssertTrue(
+            try XCTUnwrap(find("sources.action.rebuildLocal", in: controller.rootView) as? NSButton)
+                .bezelStyle == .rounded
+        )
     }
 
     func testAccountFailureMatrixOverridesFreshnessAndRetainsKnownHistoricalRows() {
@@ -240,33 +257,23 @@ final class SourcesPageControllerTests: XCTestCase {
         )
     }
 
-    func testMainWindowKeepsSourcesCardsWithinInitialVisibleContentWidth() throws {
-        let controller = MainWindowController(snapshot: Self.snapshot)
-        controller.selectSection(.sources)
+    func testSourcesColumnCapsAt720AndStaysCenteredAt1440() throws {
+        let page = SourcesPageController(confirmations: SourcesPrompt())
+        let layout = try attach(page, width: 1440)
+        defer { layout.window.orderOut(nil) }
+        let windowWidth = try XCTUnwrap(layout.window.contentView).bounds.width
+        XCTAssertEqual(windowWidth, CGFloat(1440), accuracy: CGFloat(1))
+        XCTAssertGreaterThan(layout.document.bounds.width, CGFloat(720))
+        try assertColumn(in: page.rootView, document: layout.document, expectedWidth: 720)
+    }
 
-        let window = try XCTUnwrap(controller.hostedWindow)
-        let contentView = try XCTUnwrap(window.contentView)
-        contentView.layoutSubtreeIfNeeded()
-        XCTAssertEqual(contentView.bounds.width, 1_168, accuracy: 1)
-        let scroll = try XCTUnwrap(controller.view(withIdentifier: "sources.scroll") as? NSScrollView)
-        let document = try XCTUnwrap(scroll.documentView)
-        document.layoutSubtreeIfNeeded()
-        let account = try XCTUnwrap(controller.view(withIdentifier: "sources.card.account"))
-        let local = try XCTUnwrap(controller.view(withIdentifier: "sources.card.activity"))
-        let visibleBounds = scroll.contentView.bounds
-        let accountRect = account.convert(account.bounds, to: scroll.contentView)
-        let localRect = local.convert(local.bounds, to: scroll.contentView)
-
-        XCTAssertTrue(scroll.hasVerticalScroller)
-        XCTAssertFalse(scroll.hasHorizontalScroller)
-        XCTAssertEqual(document.frame.width, visibleBounds.width, accuracy: 1)
-        XCTAssertEqual(accountRect.width, localRect.width, accuracy: 1)
-        XCTAssertGreaterThan(accountRect.width, 300)
-        XCTAssertLessThan(accountRect.width, 500)
-        for rect in [accountRect, localRect] {
-            XCTAssertGreaterThanOrEqual(rect.minX, visibleBounds.minX)
-            XCTAssertLessThanOrEqual(rect.maxX, visibleBounds.maxX)
-        }
+    func testSourcesColumnFitsMinimum1080Window() throws {
+        let page = SourcesPageController(confirmations: SourcesPrompt())
+        let layout = try attach(page, width: 1080)
+        defer { layout.window.orderOut(nil) }
+        let windowWidth = try XCTUnwrap(layout.window.contentView).bounds.width
+        XCTAssertEqual(windowWidth, CGFloat(1080), accuracy: CGFloat(1))
+        try assertColumn(in: page.rootView, document: layout.document, expectedWidth: nil)
     }
 
     func testMainWindowForwardsBothSourcesCommandsThroughItsSubmitClosure() throws {
@@ -287,6 +294,90 @@ final class SourcesPageControllerTests: XCTestCase {
         XCTAssertEqual(commands, [.refreshSources, .rebuildLocalMetrics])
     }
 
+    func testGroupedInsetSurfacesStayOpaqueUnglassedAndFollowDynamicSystemColors() throws {
+        let controller = SourcesPageController(confirmations: SourcesPrompt())
+        controller.rootView.frame = NSRect(x: 0, y: 0, width: 840, height: 820)
+        controller.rootView.layoutSubtreeIfNeeded()
+
+        for identifier in ["sources.card.account", "sources.card.activity"] {
+            let surface = try XCTUnwrap(
+                find(identifier, in: controller.rootView) as? NativeGroupedSurface,
+                identifier
+            )
+            let body = try XCTUnwrap(find("\(identifier).body", in: surface), identifier)
+            XCTAssertFalse(containsGlassOrBlur(surface), identifier)
+            XCTAssertFalse(containsGlassOrBlur(body), identifier)
+            XCTAssertEqual(body.layer?.backgroundColor?.alpha ?? 0, 1, accuracy: 0.01)
+            XCTAssertGreaterThanOrEqual(body.layer?.borderWidth ?? 0, 1)
+        }
+        XCTAssertFalse(containsGlassOrBlur(controller.rootView))
+
+        let body = try XCTUnwrap(find("sources.card.account.body", in: controller.rootView))
+        controller.rootView.appearance = NSAppearance(named: .aqua)
+        controller.rootView.viewDidChangeEffectiveAppearance()
+        controller.rootView.layoutSubtreeIfNeeded()
+        let light = try XCTUnwrap(body.layer?.backgroundColor)
+        controller.rootView.appearance = NSAppearance(named: .darkAqua)
+        controller.rootView.viewDidChangeEffectiveAppearance()
+        controller.rootView.layoutSubtreeIfNeeded()
+        let dark = try XCTUnwrap(body.layer?.backgroundColor)
+        XCTAssertNotEqual(light, dark)
+        body.effectiveAppearance.performAsCurrentDrawingAppearance {
+            XCTAssertEqual(body.layer?.backgroundColor, NSColor.controlBackgroundColor.cgColor)
+            XCTAssertEqual(body.layer?.borderColor, NSColor.separatorColor.cgColor)
+        }
+    }
+
+    private func attach(
+        _ page: SourcesPageController,
+        width: CGFloat
+    ) throws -> (window: NSWindow, document: NSView) {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: 820),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = page.rootView
+        window.layoutIfNeeded()
+        let scroll = try XCTUnwrap(find("sources.scroll", in: page.rootView) as? NSScrollView)
+        let document = try XCTUnwrap(scroll.documentView)
+        document.layoutSubtreeIfNeeded()
+        return (window, document)
+    }
+
+    private func assertColumn(
+        in root: NSView,
+        document: NSView,
+        expectedWidth: CGFloat?
+    ) throws {
+        let scroll = try XCTUnwrap(find("sources.scroll", in: root) as? NSScrollView)
+        let account = try XCTUnwrap(find("sources.card.account", in: root))
+        let local = try XCTUnwrap(find("sources.card.activity", in: root))
+        let accountRect = account.convert(account.bounds, to: document)
+        let localRect = local.convert(local.bounds, to: document)
+        XCTAssertTrue(account is NativeGroupedSurface)
+        XCTAssertTrue(local is NativeGroupedSurface)
+        XCTAssertFalse(scroll.hasHorizontalScroller)
+        XCTAssertEqual(document.frame.width, scroll.contentView.bounds.width, accuracy: CGFloat(1))
+        if let expectedWidth {
+            XCTAssertEqual(accountRect.width, expectedWidth, accuracy: CGFloat(1))
+            XCTAssertEqual(localRect.width, expectedWidth, accuracy: CGFloat(1))
+        } else {
+            XCTAssertLessThanOrEqual(accountRect.width, CGFloat(720))
+            XCTAssertLessThanOrEqual(localRect.width, CGFloat(720))
+        }
+        XCTAssertEqual(accountRect.width, localRect.width, accuracy: CGFloat(1))
+        XCTAssertEqual(accountRect.minX, localRect.minX, accuracy: CGFloat(1))
+        XCTAssertEqual(accountRect.midX, document.bounds.midX, accuracy: CGFloat(1))
+        XCTAssertEqual(localRect.midX, document.bounds.midX, accuracy: CGFloat(1))
+        XCTAssertGreaterThanOrEqual(accountRect.minX - document.bounds.minX, 28)
+        XCTAssertGreaterThanOrEqual(document.bounds.maxX - accountRect.maxX, 28)
+        XCTAssertGreaterThanOrEqual(localRect.minX - document.bounds.minX, 28)
+        XCTAssertGreaterThanOrEqual(document.bounds.maxX - localRect.maxX, 28)
+        XCTAssertFalse(accountRect.intersects(localRect))
+    }
+
     private func text(_ identifier: String, in controller: SourcesPageController) -> String {
         field(identifier, in: controller).stringValue
     }
@@ -300,7 +391,14 @@ final class SourcesPageControllerTests: XCTestCase {
     }
 
     private func find(_ identifier: String, in view: NSView) -> NSView? {
-        if view.identifier?.rawValue == identifier { return view }
+        if view.identifier?.rawValue == identifier || view.accessibilityIdentifier() == identifier {
+            return view
+        }
+        if let stack = view as? NSStackView {
+            for child in stack.arrangedSubviews {
+                if let found = find(identifier, in: child) { return found }
+            }
+        }
         for child in view.subviews {
             if let found = find(identifier, in: child) { return found }
         }
@@ -308,6 +406,15 @@ final class SourcesPageControllerTests: XCTestCase {
             return find(identifier, in: document)
         }
         return nil
+    }
+
+    private func containsGlassOrBlur(_ view: NSView) -> Bool {
+        let glass = NSClassFromString("NSGlassEffectView")
+        if let glass, view.isKind(of: glass) { return true }
+        if view is NSVisualEffectView { return true }
+        if view.layer?.backgroundFilters?.isEmpty == false { return true }
+        if view.layer?.filters?.isEmpty == false { return true }
+        return view.subviews.contains(where: containsGlassOrBlur)
     }
 
     private static var snapshot: RuntimeSnapshot {

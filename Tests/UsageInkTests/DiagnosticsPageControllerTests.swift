@@ -6,11 +6,13 @@ import XCTest
 final class DiagnosticsPageControllerTests: XCTestCase {
     func testControllerInitializationBuildsAllInspectionRowsAfterAttachingThem() throws {
         let controller = DiagnosticsPageController()
+        controller.apply(.rawReview(Self.run(runID: 1)))
 
         XCTAssertNotNil(try view("diagnostics.inspection", in: controller))
         XCTAssertNotNil(try view("diagnostics.inspection.msbLeft", in: controller))
         XCTAssertNotNil(try view("diagnostics.inspection.blackPolarity", in: controller))
         XCTAssertNotNil(try view("diagnostics.inspection.redPolarity", in: controller))
+        XCTAssertFalse(try view("diagnostics.inspection", in: controller).isHidden)
     }
 
     func testEightStatesRenderExactHeadlinesActionsAndLogs() throws {
@@ -164,10 +166,10 @@ final class DiagnosticsPageControllerTests: XCTestCase {
 
     func testChangingReviewRunOrModeClearsAllSelections() throws {
         let controller = DiagnosticsPageController()
+        controller.apply(.rawReview(Self.run(runID: 41)))
         let msb = try segment("diagnostics.inspection.msbLeft", in: controller)
         let black = try segment("diagnostics.inspection.blackPolarity", in: controller)
         let red = try segment("diagnostics.inspection.redPolarity", in: controller)
-        controller.apply(.rawReview(Self.run(runID: 41)))
         choose(0, in: msb)
         choose(0, in: black)
         choose(0, in: red)
@@ -192,7 +194,7 @@ final class DiagnosticsPageControllerTests: XCTestCase {
         controller.apply(.rleReview(.unsupported(run)))
 
         XCTAssertTrue(textView("diagnostics.log", in: controller).string.contains("未写入 RLE 平面"))
-        XCTAssertTrue(try view("diagnostics.inspection", in: controller).isHidden)
+        XCTAssertTrue(find("diagnostics.inspection", in: controller.rootView)?.isHidden ?? true)
         let primary = try button("diagnostics.action.primary", in: controller)
         XCTAssertEqual(primary.title, "继续连接恢复测试")
         primary.performClick(nil)
@@ -234,36 +236,76 @@ final class DiagnosticsPageControllerTests: XCTestCase {
     func testSingleScrollLayoutFitsMinimumWindowAndUsesAdaptiveCards() throws {
         let controller = DiagnosticsPageController()
         controller.apply(.rawReview(Self.run(runID: 81)))
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1_080, height: 820),
-            styleMask: [.titled, .closable, .resizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.contentView = controller.rootView
-        controller.rootView.layoutSubtreeIfNeeded()
+        let layout = try attach(controller, width: 1_080)
+        defer { layout.window.orderOut(nil) }
         let scroll = try XCTUnwrap(find("diagnostics.scroll", in: controller.rootView) as? NSScrollView)
-        let document = try XCTUnwrap(scroll.documentView)
-        document.layoutSubtreeIfNeeded()
+        let logScroll = try XCTUnwrap(find("diagnostics.log.scroll", in: controller.rootView) as? NSScrollView)
+        let document = layout.document
 
-        XCTAssertEqual(count(of: NSScrollView.self, in: controller.rootView), 1)
         XCTAssertFalse(scroll.hasHorizontalScroller)
+        XCTAssertFalse(logScroll.hasHorizontalScroller)
+        XCTAssertTrue(logScroll.hasVerticalScroller)
         XCTAssertEqual(document.frame.width, scroll.contentView.bounds.width, accuracy: 1)
-        for identifier in ["diagnostics.card.scope", "diagnostics.card.evidence", "diagnostics.log"] {
-            let item = try view(identifier, in: controller)
-            let rect = item.convert(item.bounds, to: document)
-            XCTAssertGreaterThanOrEqual(rect.minX, document.bounds.minX)
-            XCTAssertLessThanOrEqual(rect.maxX, document.bounds.maxX)
-        }
+        XCTAssertTrue(textView("diagnostics.log", in: controller).enclosingScrollView === logScroll)
+        XCTAssertFalse(logScroll === scroll)
+        try assertContentColumnFitsDocument(in: controller, document: document)
+        try assertContentColumnCenteredAtMaxWidth(in: controller, document: document)
 
         let card = try view("diagnostics.card.scope", in: controller)
-        window.appearance = NSAppearance(named: .aqua)
+        let body = try view("diagnostics.card.scope.body", in: controller)
+        layout.window.appearance = NSAppearance(named: .aqua)
         card.viewDidChangeEffectiveAppearance()
-        let aqua = try XCTUnwrap(card.layer?.backgroundColor)
-        window.appearance = NSAppearance(named: .darkAqua)
+        let aqua = try XCTUnwrap(body.layer?.backgroundColor)
+        layout.window.appearance = NSAppearance(named: .darkAqua)
         card.viewDidChangeEffectiveAppearance()
-        let dark = try XCTUnwrap(card.layer?.backgroundColor)
+        let dark = try XCTUnwrap(body.layer?.backgroundColor)
         XCTAssertNotEqual(aqua, dark)
+        body.effectiveAppearance.performAsCurrentDrawingAppearance {
+            XCTAssertEqual(body.layer?.backgroundColor, NSColor.controlBackgroundColor.cgColor)
+            XCTAssertEqual(body.layer?.borderColor, NSColor.separatorColor.cgColor)
+        }
+    }
+
+    func testWideWindowCapsContentColumnWidthAndKeepsItCentered() throws {
+        let controller = DiagnosticsPageController()
+        controller.apply(.rawReview(Self.run(runID: 83)))
+        let layout = try attach(controller, width: 1_440)
+        defer { layout.window.orderOut(nil) }
+        let scroll = try XCTUnwrap(find("diagnostics.scroll", in: controller.rootView) as? NSScrollView)
+
+        XCTAssertGreaterThan(layout.document.frame.width, 720)
+        XCTAssertFalse(scroll.hasHorizontalScroller)
+        try assertContentColumnFitsDocument(in: controller, document: layout.document)
+        try assertContentColumnCenteredAtMaxWidth(in: controller, document: layout.document)
+    }
+
+    func testGroupedSurfacesKeepNativeLogInspectionAndOpaqueChrome() throws {
+        let controller = DiagnosticsPageController()
+        controller.apply(.rawReview(Self.run(runID: 82)))
+
+        for identifier in [
+            "diagnostics.card.scope", "diagnostics.card.evidence",
+            "diagnostics.card.log", "diagnostics.inspection",
+        ] {
+            let surface = try view(identifier, in: controller)
+            XCTAssertTrue(surface is NativeGroupedSurface, identifier)
+            XCTAssertNotNil(find("\(identifier).body", in: controller.rootView), identifier)
+            XCTAssertFalse(containsGlassOrBlur(surface), identifier)
+        }
+
+        let log = textView("diagnostics.log", in: controller)
+        XCTAssertFalse(log.isEditable)
+        XCTAssertFalse(log.drawsBackground)
+        XCTAssertEqual(log.textColor, NSColor.textColor)
+        XCTAssertEqual(log.font, NSFont.monospacedSystemFont(ofSize: 12, weight: .regular))
+        XCTAssertTrue(try view("diagnostics.inspection.msbLeft", in: controller) is NSSegmentedControl)
+        XCTAssertTrue(try view("diagnostics.inspection.blackPolarity", in: controller) is NSSegmentedControl)
+        XCTAssertTrue(try view("diagnostics.inspection.redPolarity", in: controller) is NSSegmentedControl)
+        XCTAssertEqual(try button("diagnostics.action.primary", in: controller).bezelStyle, .rounded)
+        XCTAssertEqual(try button("diagnostics.action.cancel", in: controller).bezelStyle, .rounded)
+        XCTAssertFalse(containsGlassOrBlur(controller.rootView))
+
+        XCTAssertTrue(text("diagnostics.fact.safety", in: controller).contains("不会更改 firmware、FDS 或 wakeup"))
     }
 
     func testAccessibilityContractHasStableIdentifiersLabelsAndHelp() throws {
@@ -276,10 +318,14 @@ final class DiagnosticsPageControllerTests: XCTestCase {
             "diagnostics.headline",
             "diagnostics.lede",
             "diagnostics.card.scope",
+            "diagnostics.card.evidence",
+            "diagnostics.card.log",
             "diagnostics.fact.device",
             "diagnostics.fact.scope",
+            "diagnostics.fact.safety",
             "diagnostics.fact.evidence",
             "diagnostics.log",
+            "diagnostics.log.scroll",
             "diagnostics.inspection",
             "diagnostics.inspection.msbLeft",
             "diagnostics.inspection.blackPolarity",
@@ -325,6 +371,60 @@ final class DiagnosticsPageControllerTests: XCTestCase {
         )
     }
 
+    private func attach(
+        _ controller: DiagnosticsPageController,
+        width: CGFloat,
+        height: CGFloat = 820
+    ) throws -> (window: NSWindow, document: NSView) {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = controller.rootView
+        controller.rootView.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(find("diagnostics.scroll", in: controller.rootView) as? NSScrollView)
+        let document = try XCTUnwrap(scroll.documentView)
+        document.layoutSubtreeIfNeeded()
+        return (window, document)
+    }
+
+    private func assertContentColumnFitsDocument(
+        in controller: DiagnosticsPageController,
+        document: NSView
+    ) throws {
+        for identifier in [
+            "diagnostics.card.scope", "diagnostics.card.evidence",
+            "diagnostics.card.log", "diagnostics.inspection", "diagnostics.log",
+        ] {
+            let item = try view(identifier, in: controller)
+            let rect = item.convert(item.bounds, to: document)
+            XCTAssertGreaterThanOrEqual(rect.minX, document.bounds.minX, identifier)
+            XCTAssertLessThanOrEqual(rect.maxX, document.bounds.maxX, identifier)
+        }
+    }
+
+    private func assertContentColumnCenteredAtMaxWidth(
+        in controller: DiagnosticsPageController,
+        document: NSView
+    ) throws {
+        let card = try view("diagnostics.card.scope", in: controller)
+        let rect = card.convert(card.bounds, to: document)
+        XCTAssertEqual(rect.width, 720, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(rect.minX - document.bounds.minX, 28)
+        XCTAssertGreaterThanOrEqual(document.bounds.maxX - rect.maxX, 28)
+        XCTAssertEqual(rect.midX, document.bounds.midX, accuracy: 1)
+        for identifier in [
+            "diagnostics.card.evidence", "diagnostics.card.log", "diagnostics.inspection",
+        ] {
+            let item = try view(identifier, in: controller)
+            let itemRect = item.convert(item.bounds, to: document)
+            XCTAssertEqual(itemRect.width, rect.width, accuracy: 1, identifier)
+            XCTAssertEqual(itemRect.minX, rect.minX, accuracy: 1, identifier)
+        }
+    }
+
     private static func run(runID: UInt8) -> DisplayDiagnosticsRun {
         DisplayDiagnosticsRun(
             token: DisplayDiagnosticsRunToken(runID: id(runID), sessionGeneration: 3),
@@ -368,7 +468,14 @@ final class DiagnosticsPageControllerTests: XCTestCase {
     }
 
     private func find(_ identifier: String, in view: NSView) -> NSView? {
-        if view.identifier?.rawValue == identifier { return view }
+        if view.identifier?.rawValue == identifier || view.accessibilityIdentifier() == identifier {
+            return view
+        }
+        if let stack = view as? NSStackView {
+            for child in stack.arrangedSubviews {
+                if let found = find(identifier, in: child) { return found }
+            }
+        }
         for child in view.subviews {
             if let found = find(identifier, in: child) { return found }
         }
@@ -378,8 +485,17 @@ final class DiagnosticsPageControllerTests: XCTestCase {
         return nil
     }
 
-    private func count<T: NSView>(of type: T.Type, in view: NSView) -> Int {
-        let current = view is T ? 1 : 0
-        return current + view.subviews.reduce(0) { $0 + count(of: type, in: $1) }
+    private func containsGlassOrBlur(_ view: NSView) -> Bool {
+        let glass = NSClassFromString("NSGlassEffectView")
+        if let glass, view.isKind(of: glass) { return true }
+        if view is NSVisualEffectView { return true }
+        if let stack = view as? NSStackView {
+            if stack.arrangedSubviews.contains(where: containsGlassOrBlur) { return true }
+        }
+        if view.subviews.contains(where: containsGlassOrBlur) { return true }
+        if let document = (view as? NSScrollView)?.documentView {
+            return containsGlassOrBlur(document)
+        }
+        return false
     }
 }

@@ -58,6 +58,50 @@ final class SettingsPageControllerTests: XCTestCase {
         }
     }
 
+    func testGroupedBodiesRetainExistingControls() throws {
+        let controller = SettingsPageController(confirmations: SettingsPagePrompt())
+        controller.apply(snapshot(path: nil))
+
+        for identifier in [
+            "settings.card.codex.body", "settings.card.store.body", "settings.maintenance.body",
+        ] {
+            XCTAssertNotNil(find(identifier, in: controller.rootView), identifier)
+        }
+        for identifier in [
+            "settings.customCodexPath", "settings.action.save",
+            "settings.action.rebuild", "settings.action.reset",
+        ] {
+            XCTAssertNotNil(find(identifier, in: controller.rootView), identifier)
+        }
+    }
+
+    func testContentColumnCapsAt720AndCentersAt1440() throws {
+        let controller = SettingsPageController(confirmations: SettingsPagePrompt())
+        let (_, document) = try layout(controller, width: 1_440)
+        let content = try XCTUnwrap(find("settings.content", in: controller.rootView))
+
+        XCTAssertLessThanOrEqual(content.frame.width, 720)
+        XCTAssertEqual(content.frame.midX, document.bounds.midX, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(content.frame.minX, document.bounds.minX + 28)
+        XCTAssertLessThanOrEqual(content.frame.maxX, document.bounds.maxX - 28)
+    }
+
+    func testContentAndGroupedBodiesFit1080Viewport() throws {
+        let controller = SettingsPageController(confirmations: SettingsPagePrompt())
+        let (_, document) = try layout(controller, width: 1_080)
+        let content = try XCTUnwrap(find("settings.content", in: controller.rootView))
+
+        XCTAssertLessThanOrEqual(content.frame.width, 720)
+        for identifier in [
+            "settings.card.codex.body", "settings.card.store.body", "settings.maintenance.body",
+        ] {
+            let body = try XCTUnwrap(find(identifier, in: controller.rootView), identifier)
+            let rect = body.convert(body.bounds, to: document)
+            XCTAssertGreaterThanOrEqual(rect.minX, document.bounds.minX + 28, identifier)
+            XCTAssertLessThanOrEqual(rect.maxX, document.bounds.maxX - 28, identifier)
+        }
+    }
+
     func testBlankCustomPathNormalizesToAutomaticAndAbsolutePathIsTrimmed() throws {
         let controller = SettingsPageController(confirmations: SettingsPagePrompt())
         var requested: [String?] = []
@@ -197,6 +241,7 @@ final class SettingsPageControllerTests: XCTestCase {
         let document = try XCTUnwrap(scroll.documentView)
         let codex = try XCTUnwrap(find("settings.card.codex", in: controller.rootView))
         let store = try XCTUnwrap(find("settings.card.store", in: controller.rootView))
+        let codexBody = try XCTUnwrap(find("settings.card.codex.body", in: controller.rootView))
         document.layoutSubtreeIfNeeded()
         XCTAssertEqual(codex.frame.width, store.frame.width, accuracy: 1)
         let codexRect = codex.convert(codex.bounds, to: document)
@@ -209,10 +254,10 @@ final class SettingsPageControllerTests: XCTestCase {
 
         window.appearance = NSAppearance(named: .aqua)
         codex.viewDidChangeEffectiveAppearance()
-        let aqua = try XCTUnwrap(codex.layer?.backgroundColor)
+        let aqua = try XCTUnwrap(codexBody.layer?.backgroundColor)
         window.appearance = NSAppearance(named: .darkAqua)
         codex.viewDidChangeEffectiveAppearance()
-        let dark = try XCTUnwrap(codex.layer?.backgroundColor)
+        let dark = try XCTUnwrap(codexBody.layer?.backgroundColor)
         XCTAssertNotEqual(aqua, dark)
     }
 
@@ -294,6 +339,25 @@ final class SettingsPageControllerTests: XCTestCase {
             return find(identifier, in: document)
         }
         return nil
+    }
+
+    private func layout(
+        _ controller: SettingsPageController,
+        width: CGFloat
+    ) throws -> (NSWindow, NSView) {
+        controller.apply(snapshot(path: nil))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: 820),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = controller.rootView
+        window.layoutIfNeeded()
+        let scroll = try XCTUnwrap(find("settings.scroll", in: controller.rootView) as? NSScrollView)
+        let document = try XCTUnwrap(scroll.documentView)
+        document.layoutSubtreeIfNeeded()
+        return (window, document)
     }
 
     private func snapshot(path: String?) -> RuntimeSnapshot {

@@ -163,8 +163,10 @@ final class AboutPageController: NSObject {
         content.translatesAutoresizingMaskIntoConstraints = false
         document.addSubview(content)
         NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 32),
-            content.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -32),
+            content.leadingAnchor.constraint(greaterThanOrEqualTo: document.leadingAnchor, constant: 28),
+            content.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -28),
+            content.centerXAnchor.constraint(equalTo: document.centerXAnchor),
+            content.widthAnchor.constraint(lessThanOrEqualToConstant: 720),
             content.topAnchor.constraint(equalTo: document.topAnchor, constant: 24),
             content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -28),
             header.widthAnchor.constraint(equalTo: content.widthAnchor),
@@ -174,16 +176,12 @@ final class AboutPageController: NSObject {
             distributionCard.widthAnchor.constraint(equalTo: content.widthAnchor),
             limitationsCard.widthAnchor.constraint(equalTo: content.widthAnchor),
         ])
+        let preferredWidth = content.widthAnchor.constraint(equalTo: document.widthAnchor, constant: -56)
+        preferredWidth.priority = .defaultHigh
+        preferredWidth.isActive = true
     }
 
     private func makeProductCard() -> NSView {
-        let card = AboutPageCard()
-        card.identifier = NSUserInterfaceItemIdentifier("about.card.product")
-        card.setAccessibilityIdentifier("about.card.product")
-        card.setAccessibilityLabel("UsageInk 产品信息")
-
-        let heading = NSTextField(labelWithString: "产品")
-        heading.font = .systemFont(ofSize: 16, weight: .semibold)
         let rows = [
             Self.productRow(
                 label: "用途",
@@ -201,22 +199,12 @@ final class AboutPageController: NSObject {
                 identifier: "about.product.boundary"
             ),
         ]
-        let stack = NSStackView(views: [heading] + rows)
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 11
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
-        ])
-        for row in rows {
-            row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        }
-        return card
+        return NativeGroupedSurface(
+            title: "产品",
+            identifier: "about.card.product",
+            accessibilityLabel: "UsageInk 产品信息",
+            rows: rows
+        )
     }
 
     private func makeDisclosureCard(
@@ -226,13 +214,6 @@ final class AboutPageController: NSObject {
         textIdentifier: String,
         textField: NSTextField? = nil
     ) -> NSView {
-        let card = AboutPageCard()
-        card.identifier = NSUserInterfaceItemIdentifier(identifier)
-        card.setAccessibilityIdentifier(identifier)
-        card.setAccessibilityLabel(title)
-
-        let heading = NSTextField(labelWithString: title)
-        heading.font = .systemFont(ofSize: 16, weight: .semibold)
         let disclosure = textField ?? NSTextField(wrappingLabelWithString: "")
         disclosure.stringValue = text
         disclosure.identifier = NSUserInterfaceItemIdentifier(textIdentifier)
@@ -245,20 +226,12 @@ final class AboutPageController: NSObject {
         disclosure.lineBreakMode = .byWordWrapping
         disclosure.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let stack = NSStackView(views: [heading, disclosure])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 10
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
-            disclosure.widthAnchor.constraint(equalTo: stack.widthAnchor),
-        ])
-        return card
+        return NativeGroupedSurface(
+            title: title,
+            identifier: identifier,
+            accessibilityLabel: title,
+            rows: [disclosure]
+        )
     }
 
     private static func productRow(label: String, value: String, identifier: String) -> NSView {
@@ -272,6 +245,7 @@ final class AboutPageController: NSObject {
         valueField.identifier = NSUserInterfaceItemIdentifier(identifier)
         valueField.setAccessibilityIdentifier(identifier)
         valueField.setAccessibilityLabel("\(label)：\(value)")
+        valueField.setAccessibilityRole(.staticText)
         valueField.maximumNumberOfLines = 3
         valueField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -322,29 +296,4 @@ private final class AboutDisclosureField: NSTextField {
     required init?(coder: NSCoder) { nil }
 
     override var acceptsFirstResponder: Bool { true }
-}
-
-private final class AboutPageCard: NSView {
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        updateColors()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateColors()
-    }
-
-    private func updateColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-            layer?.borderColor = NSColor.separatorColor.cgColor
-        }
-        layer?.borderWidth = 1
-        layer?.cornerRadius = 12
-    }
 }

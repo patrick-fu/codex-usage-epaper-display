@@ -40,9 +40,11 @@ state-machine	DisconnectSleepRecoveryTests
 state-machine	DisplayCompositionCoordinatorTests
 state-machine	DisplayCompositionRuntimeTests
 state-machine	DisplayDiagnosticsCoordinatorTests
+state-machine	DisplayPageControllerTests
 state-machine	DiagnosticsPageControllerTests
 state-machine	ManualRefreshRuntimeTests
 state-machine	MenuSkeletonTests
+state-machine	NativeGroupedSurfaceTests
 state-machine	MainWindowControllerTests
 state-machine	PreferencesSaveCoordinatorTests
 state-machine	RuntimeOwnerTests

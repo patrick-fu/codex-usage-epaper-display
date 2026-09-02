@@ -67,7 +67,7 @@ private enum OnboardingPhase: Equatable {
 }
 
 @MainActor
-final class MainWindowController: NSWindowController, NSWindowDelegate {
+final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate {
     static let windowIdentifier = NSUserInterfaceItemIdentifier("usageink.main")
 
     private enum PrimaryRoute {
@@ -89,6 +89,36 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private(set) var selectedSection: MainWindowSection = .overview
     private let sidebarStack = NSStackView()
     private let contentContainer = NSView()
+    private let splitViewController = NSSplitViewController()
+    private let sidebarViewController = NSViewController()
+    private let contentPaneController = NSViewController()
+    private let emptyStateField = MainWindowChrome.makeEmptyState()
+    private lazy var searchToolbarItem: NSSearchToolbarItem = {
+        let item = NSSearchToolbarItem(itemIdentifier: MainWindowChrome.searchItemIdentifier)
+        item.label = "搜索"
+        item.paletteLabel = "搜索"
+        let field = item.searchField
+        field.identifier = NSUserInterfaceItemIdentifier("main.search")
+        field.setAccessibilityIdentifier("main.search")
+        field.setAccessibilityLabel("搜索")
+        field.placeholderString = "搜索"
+        field.sendsSearchStringImmediately = true
+        field.sendsWholeSearchString = false
+        field.target = self
+        field.action = #selector(searchFieldDidChange(_:))
+        return item
+    }()
+    private lazy var refreshToolbarItem: NSToolbarItem = {
+        let item = NSToolbarItem(itemIdentifier: MainWindowChrome.refreshItemIdentifier)
+        item.label = "Refresh"
+        item.paletteLabel = "Refresh Now"
+        item.toolTip = "Refresh Now"
+        item.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Refresh Now")
+        item.isBordered = true
+        item.target = self
+        item.action = #selector(toolbarRefresh(_:))
+        return item
+    }()
     private var sectionViews: [MainWindowSection: NSView] = [:]
     private var snapshot: RuntimeSnapshot?
     private var didPresentLaunchSettings = false
@@ -138,7 +168,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.isExcludedFromWindowsMenu = true
         window.titlebarAppearsTransparent = false
         window.backgroundColor = .windowBackgroundColor
-        window.minSize = NSSize(width: 1080, height: 820)
+        window.contentMinSize = NSSize(width: 1080, height: 820)
         super.init(window: window)
         window.delegate = self
         displayPage.submit = { [weak self] command in self?.submit?(command) }
@@ -228,8 +258,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func view(withIdentifier identifier: String) -> NSView? {
-        if let found = Self.search(identifier: identifier, from: sidebarStack) {
+        if identifier == "main.search" {
+            return searchToolbarItem.searchField
+        }
+        if let found = Self.search(identifier: identifier, from: sidebarViewController.view) {
             return found
+        }
+        if identifier == "main.search.empty" {
+            return emptyStateField
         }
         guard let section = sectionViews[selectedSection] else { return nil }
         return Self.search(identifier: identifier, from: section)
@@ -262,13 +298,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         selectedSection = section
-        for (candidate, view) in sectionViews {
-            view.isHidden = candidate != section
-        }
+        updateVisibleSections()
         updateSidebarAppearance(highlighting: onboardingPhase == .success ? .overview : section)
-        if let button = Self.search(identifier: section.sidebarIdentifier, from: sidebarStack) as? NSButton {
-            window?.makeFirstResponder(button)
-        }
         if let sectionView = sectionViews[section] {
             NSAccessibility.post(element: sectionView, notification: .layoutChanged)
         }
@@ -278,12 +309,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let isInteractive = onboardingPhase == .inactive
         for case let button as NSButton in sidebarStack.arrangedSubviews {
             let isSelected = button.identifier?.rawValue == section.sidebarIdentifier
-            button.contentTintColor = isSelected ? .controlAccentColor : .labelColor
-            button.layer?.backgroundColor = isSelected
-                ? NSColor.selectedContentBackgroundColor.withAlphaComponent(0.12).cgColor
-                : NSColor.clear.cgColor
+            button.state = isSelected ? .on : .off
+            button.isBordered = isSelected
+            button.setAccessibilitySelected(isSelected)
             button.isEnabled = isInteractive
-            button.alphaValue = isInteractive ? 1 : 0.45
         }
     }
 
@@ -550,48 +579,50 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private func buildSidebar() {
         sidebarStack.orientation = .vertical
-        sidebarStack.alignment = .leading
+        sidebarStack.alignment = .width
         sidebarStack.spacing = 2
         sidebarStack.translatesAutoresizingMaskIntoConstraints = false
         sidebarStack.identifier = NSUserInterfaceItemIdentifier("main.sidebar")
         sidebarStack.setAccessibilityIdentifier("main.sidebar")
         sidebarStack.setAccessibilityLabel("UsageInk 导航")
+        sidebarStack.detachesHiddenViews = false
 
         for section in MainWindowSection.allCases {
             let button = NSButton(title: section.title, target: self, action: #selector(sidebarSelected(_:)))
             button.identifier = NSUserInterfaceItemIdentifier(section.sidebarIdentifier)
             button.setAccessibilityIdentifier(section.sidebarIdentifier)
             button.setAccessibilityLabel(section.title)
-            button.bezelStyle = .regularSquare
+            button.bezelStyle = .recessed
             button.isBordered = false
-            button.setButtonType(.momentaryChange)
+            button.setButtonType(.pushOnPushOff)
             button.imagePosition = .imageLeading
+            button.alignment = .left
+            button.font = .systemFont(ofSize: 13)
             button.image = NSImage(systemSymbolName: Self.symbol(for: section), accessibilityDescription: nil)
             button.image?.isTemplate = true
             button.imageScaling = .scaleProportionallyDown
-            button.contentTintColor = .labelColor
-            button.wantsLayer = true
-            button.layer?.cornerRadius = 8
             button.translatesAutoresizingMaskIntoConstraints = false
-            button.widthAnchor.constraint(equalToConstant: 208).isActive = true
+            button.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             sidebarStack.addArrangedSubview(button)
+            button.widthAnchor.constraint(equalTo: sidebarStack.widthAnchor).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 28).isActive = true
         }
     }
 
     private func buildLayout(sections: [MainWindowSection: NSView]) {
-        let content = NSView()
-        content.translatesAutoresizingMaskIntoConstraints = false
-        content.wantsLayer = true
-
-        let sidebar = NSVisualEffectView()
-        sidebar.translatesAutoresizingMaskIntoConstraints = false
-        sidebar.material = .sidebar
-        sidebar.blendingMode = .behindWindow
-        sidebar.state = .active
-        sidebar.identifier = NSUserInterfaceItemIdentifier("main.sidebar.surface")
-        sidebar.addSubview(sidebarStack)
+        let sidebarSurface = MainWindowChrome.makeSidebarSurface()
+        sidebarSurface.addSubview(sidebarStack)
+        NSLayoutConstraint.activate([
+            sidebarStack.topAnchor.constraint(equalTo: sidebarSurface.safeAreaLayoutGuide.topAnchor, constant: 8),
+            sidebarStack.leadingAnchor.constraint(equalTo: sidebarSurface.leadingAnchor, constant: 10),
+            sidebarStack.trailingAnchor.constraint(equalTo: sidebarSurface.trailingAnchor, constant: -10),
+            sidebarStack.bottomAnchor.constraint(lessThanOrEqualTo: sidebarSurface.bottomAnchor, constant: -8),
+        ])
+        sidebarViewController.view = sidebarSurface
 
         contentContainer.translatesAutoresizingMaskIntoConstraints = false
+        contentContainer.wantsLayer = true
         for view in sections.values.sorted(by: { $0.identifier?.rawValue ?? "" < $1.identifier?.rawValue ?? "" }) {
             view.translatesAutoresizingMaskIntoConstraints = false
             contentContainer.addSubview(view)
@@ -602,33 +633,40 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 view.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
             ])
         }
-
-        let divider = NSBox()
-        divider.boxType = .separator
-        divider.translatesAutoresizingMaskIntoConstraints = false
-
-        content.addSubview(sidebar)
-        content.addSubview(divider)
-        content.addSubview(contentContainer)
+        contentContainer.addSubview(emptyStateField)
         NSLayoutConstraint.activate([
-            sidebar.topAnchor.constraint(equalTo: content.topAnchor),
-            sidebar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            sidebar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            sidebar.widthAnchor.constraint(equalToConstant: 228),
-            sidebarStack.topAnchor.constraint(equalTo: sidebar.safeAreaLayoutGuide.topAnchor, constant: 42),
-            sidebarStack.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 10),
-            sidebarStack.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -10),
-            divider.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
-            divider.topAnchor.constraint(equalTo: content.topAnchor),
-            divider.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            contentContainer.leadingAnchor.constraint(equalTo: divider.trailingAnchor),
-            contentContainer.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            contentContainer.topAnchor.constraint(equalTo: content.topAnchor),
-            contentContainer.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            content.widthAnchor.constraint(greaterThanOrEqualToConstant: 1050),
-            content.heightAnchor.constraint(greaterThanOrEqualToConstant: 780),
+            emptyStateField.centerXAnchor.constraint(equalTo: contentContainer.centerXAnchor),
+            emptyStateField.topAnchor.constraint(
+                equalTo: contentContainer.safeAreaLayoutGuide.topAnchor,
+                constant: 48
+            ),
         ])
-        window?.contentView = content
+        contentPaneController.view = contentContainer
+
+        let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebarViewController)
+        sidebarItem.canCollapse = false
+        sidebarItem.minimumThickness = MainWindowChrome.sidebarMinimumThickness
+        sidebarItem.maximumThickness = MainWindowChrome.sidebarMaximumThickness
+        let contentItem = NSSplitViewItem(viewController: contentPaneController)
+        splitViewController.addSplitViewItem(sidebarItem)
+        splitViewController.addSplitViewItem(contentItem)
+
+        guard let window else { return }
+        window.contentViewController = splitViewController
+        window.toolbarStyle = .unified
+        window.titlebarSeparatorStyle = .automatic
+
+        let toolbar = NSToolbar(identifier: MainWindowChrome.toolbarIdentifier)
+        toolbar.delegate = self
+        toolbar.allowsUserCustomization = false
+        toolbar.displayMode = .iconAndLabel
+        window.toolbar = toolbar
+
+        let contentMin = NSSize(width: 1080, height: 820)
+        window.contentMinSize = contentMin
+        window.minSize = window.frameRect(forContentRect: NSRect(origin: .zero, size: contentMin)).size
+        window.contentMinSize = contentMin
+        window.setContentSize(NSSize(width: 1168, height: 820))
     }
 
     private func makeSection(_ section: MainWindowSection) -> NSView {
@@ -682,16 +720,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         onboarding.identifier = NSUserInterfaceItemIdentifier("contentStyle.onboarding")
         let result = makeOnboardingResult()
         result.identifier = NSUserInterfaceItemIdentifier("contentStyle.result")
-        for child in [regular, onboarding, result] {
-            child.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(child)
-            NSLayoutConstraint.activate([
-                child.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-                child.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                child.topAnchor.constraint(equalTo: view.topAnchor),
-                child.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            ])
-        }
+        regular.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(regular)
+        NSLayoutConstraint.activate([
+            regular.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            regular.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            regular.topAnchor.constraint(equalTo: view.topAnchor),
+            regular.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        view.addSubview(onboarding)
+        view.addSubview(result)
+        MainWindowChrome.pinReadingColumn(onboarding, in: view)
+        MainWindowChrome.pinReadingColumn(result, in: view)
         return view
     }
 
@@ -709,13 +749,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let detail = NSTextField(wrappingLabelWithString: "选择只会更新此设置流程中的预览；完成后才写入显示器偏好。")
         detail.textColor = .secondaryLabelColor
         detail.translatesAutoresizingMaskIntoConstraints = false
-        let cards = NSStackView()
-        cards.identifier = NSUserInterfaceItemIdentifier("onboarding.style.cards")
-        cards.orientation = .horizontal
-        cards.alignment = .top
-        cards.distribution = .fillEqually
-        cards.spacing = 12
-        cards.translatesAutoresizingMaskIntoConstraints = false
+        var styleRows: [NSView] = []
         for (style, title, description) in [
             (DisplayStyle.balanced, "Balanced", "均衡呈现限额与活动。"),
             (.quotaFocus, "Quota Focus", "突出当前限额与剩余额度。"),
@@ -726,13 +760,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             button.setAccessibilityIdentifier("onboarding.style.\(style.rawValue)")
             button.setAccessibilityLabel("\(title)，\(description)")
             button.bezelStyle = .rounded
-            button.alignment = .center
+            button.alignment = .left
             button.lineBreakMode = .byWordWrapping
             button.setButtonType(.pushOnPushOff)
             button.translatesAutoresizingMaskIntoConstraints = false
-            button.heightAnchor.constraint(equalToConstant: 86).isActive = true
-            cards.addArrangedSubview(button)
+            styleRows.append(button)
         }
+        let cards = NativeGroupedSurface(
+            title: "显示样式",
+            identifier: "onboarding.style.cards",
+            accessibilityLabel: "选择内容样式",
+            rows: styleRows
+        )
         let previewLabel = NSTextField(labelWithString: "电子纸预览")
         previewLabel.font = .systemFont(ofSize: 13, weight: .medium)
         previewLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -781,18 +820,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         view.addSubview(actions)
         NSLayoutConstraint.activate([
             step.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 30),
-            step.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 32),
+            step.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             title.topAnchor.constraint(equalTo: step.bottomAnchor, constant: 8),
             title.leadingAnchor.constraint(equalTo: step.leadingAnchor),
             detail.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 12),
             detail.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            detail.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -32),
+            detail.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor),
             error.topAnchor.constraint(equalTo: detail.bottomAnchor, constant: 12),
             error.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            error.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -32),
+            error.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             cards.topAnchor.constraint(equalTo: error.bottomAnchor, constant: 14),
             cards.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            cards.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -32),
+            cards.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             previewLabel.topAnchor.constraint(equalTo: cards.bottomAnchor, constant: 20),
             previewLabel.leadingAnchor.constraint(equalTo: title.leadingAnchor),
             preview.topAnchor.constraint(equalTo: previewLabel.bottomAnchor, constant: 8),
@@ -831,6 +870,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         trust.identifier = NSUserInterfaceItemIdentifier("onboarding.result.panelTrust")
         trust.textColor = .systemGreen
         trust.translatesAutoresizingMaskIntoConstraints = false
+        let summary = NativeGroupedSurface(
+            identifier: "onboarding.result.summary",
+            accessibilityLabel: "绑定结果",
+            rows: [display, trust]
+        )
         let preview = NSImageView()
         preview.identifier = NSUserInterfaceItemIdentifier("onboarding.result.preview")
         preview.setAccessibilityIdentifier("onboarding.result.preview")
@@ -845,24 +889,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         success.addSubview(check)
         success.addSubview(step)
         success.addSubview(title)
-        success.addSubview(display)
-        success.addSubview(trust)
+        success.addSubview(summary)
         success.addSubview(preview)
         success.addSubview(open)
         NSLayoutConstraint.activate([
             check.topAnchor.constraint(equalTo: success.safeAreaLayoutGuide.topAnchor, constant: 30),
-            check.leadingAnchor.constraint(equalTo: success.leadingAnchor, constant: 32),
+            check.leadingAnchor.constraint(equalTo: success.leadingAnchor),
             check.widthAnchor.constraint(equalToConstant: 28),
             check.heightAnchor.constraint(equalToConstant: 28),
             step.leadingAnchor.constraint(equalTo: check.trailingAnchor, constant: 12),
             step.centerYAnchor.constraint(equalTo: check.centerYAnchor),
             title.topAnchor.constraint(equalTo: check.bottomAnchor, constant: 12),
             title.leadingAnchor.constraint(equalTo: check.leadingAnchor),
-            display.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 16),
-            display.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            trust.topAnchor.constraint(equalTo: display.bottomAnchor, constant: 8),
-            trust.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            preview.topAnchor.constraint(equalTo: trust.bottomAnchor, constant: 18),
+            summary.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 16),
+            summary.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            summary.trailingAnchor.constraint(equalTo: success.trailingAnchor),
+            preview.topAnchor.constraint(equalTo: summary.bottomAnchor, constant: 18),
             preview.leadingAnchor.constraint(equalTo: title.leadingAnchor),
             preview.widthAnchor.constraint(equalToConstant: 320),
             preview.heightAnchor.constraint(equalToConstant: 240),
@@ -904,28 +946,28 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         retry.setAccessibilityIdentifier("onboarding.result.retryBind")
         retry.bezelStyle = .rounded
         retry.translatesAutoresizingMaskIntoConstraints = false
+        let failureSummary = NativeGroupedSurface(
+            identifier: "onboarding.result.failure.summary",
+            accessibilityLabel: "绑定失败详情",
+            rows: [failureDisplay, failureTrust, failureEPDResult]
+        )
         failure.addSubview(failureStep)
         failure.addSubview(failureTitle)
         failure.addSubview(failureDetail)
-        failure.addSubview(failureDisplay)
-        failure.addSubview(failureTrust)
-        failure.addSubview(failureEPDResult)
+        failure.addSubview(failureSummary)
         failure.addSubview(retry)
         NSLayoutConstraint.activate([
             failureStep.topAnchor.constraint(equalTo: failure.safeAreaLayoutGuide.topAnchor, constant: 30),
-            failureStep.leadingAnchor.constraint(equalTo: failure.leadingAnchor, constant: 32),
+            failureStep.leadingAnchor.constraint(equalTo: failure.leadingAnchor),
             failureTitle.topAnchor.constraint(equalTo: failureStep.bottomAnchor, constant: 8),
             failureTitle.leadingAnchor.constraint(equalTo: failureStep.leadingAnchor),
             failureDetail.topAnchor.constraint(equalTo: failureTitle.bottomAnchor, constant: 16),
             failureDetail.leadingAnchor.constraint(equalTo: failureTitle.leadingAnchor),
-            failureDetail.trailingAnchor.constraint(lessThanOrEqualTo: failure.trailingAnchor, constant: -32),
-            failureDisplay.topAnchor.constraint(equalTo: failureDetail.bottomAnchor, constant: 18),
-            failureDisplay.leadingAnchor.constraint(equalTo: failureTitle.leadingAnchor),
-            failureTrust.topAnchor.constraint(equalTo: failureDisplay.bottomAnchor, constant: 8),
-            failureTrust.leadingAnchor.constraint(equalTo: failureTitle.leadingAnchor),
-            failureEPDResult.topAnchor.constraint(equalTo: failureTrust.bottomAnchor, constant: 18),
-            failureEPDResult.leadingAnchor.constraint(equalTo: failureTitle.leadingAnchor),
-            retry.topAnchor.constraint(equalTo: failureEPDResult.bottomAnchor, constant: 20),
+            failureDetail.trailingAnchor.constraint(lessThanOrEqualTo: failure.trailingAnchor),
+            failureSummary.topAnchor.constraint(equalTo: failureDetail.bottomAnchor, constant: 18),
+            failureSummary.leadingAnchor.constraint(equalTo: failureTitle.leadingAnchor),
+            failureSummary.trailingAnchor.constraint(equalTo: failure.trailingAnchor),
+            retry.topAnchor.constraint(equalTo: failureSummary.bottomAnchor, constant: 20),
             retry.leadingAnchor.constraint(equalTo: failureTitle.leadingAnchor),
         ])
         for child in [success, failure] {
@@ -961,26 +1003,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         detail.textColor = .secondaryLabelColor
         detail.translatesAutoresizingMaskIntoConstraints = false
 
-        let summaries = NSStackView()
-        summaries.identifier = NSUserInterfaceItemIdentifier("settings.firstRun.blocks")
-        summaries.setAccessibilityIdentifier("settings.firstRun.blocks")
-        summaries.setAccessibilityLabel("UsageInk 数据处理摘要")
-        summaries.orientation = .vertical
-        summaries.alignment = .leading
-        summaries.spacing = 10
-        summaries.translatesAutoresizingMaskIntoConstraints = false
-        for (identifier, copy) in [
-            ("settings.firstRun.localRead", "本机读取\n仅从本机 Codex 会话读取 token_count 活动。"),
-            ("settings.firstRun.localStorage", "本机存储且不上传\nUsageInk 数据仅存储在本机，不发送遥测或上传。"),
-            ("settings.firstRun.publicOutput", "Bound Display 为公开输出\n绑定显示器上的内容会被附近的人直接看到。"),
-        ] {
-            let block = NSTextField(wrappingLabelWithString: copy)
-            block.identifier = NSUserInterfaceItemIdentifier(identifier)
-            block.setAccessibilityIdentifier(identifier)
-            block.setAccessibilityLabel(copy)
-            block.font = .systemFont(ofSize: 13, weight: .medium)
-            summaries.addArrangedSubview(block)
-        }
+        let summaries = NativeGroupedSurface(
+            title: "数据处理摘要",
+            identifier: "settings.firstRun.blocks",
+            accessibilityLabel: "UsageInk 数据处理摘要",
+            rows: [
+                ("settings.firstRun.localRead", "本机读取\n仅从本机 Codex 会话读取 token_count 活动。"),
+                ("settings.firstRun.localStorage", "本机存储且不上传\nUsageInk 数据仅存储在本机，不发送遥测或上传。"),
+                ("settings.firstRun.publicOutput", "Bound Display 为公开输出\n绑定显示器上的内容会被附近的人直接看到。"),
+            ].map { identifier, copy in
+                Self.wrappingCopy(identifier: identifier, text: copy)
+            }
+        )
 
         let disclosure = NSTextView()
         disclosure.identifier = NSUserInterfaceItemIdentifier("settings.firstRunDisclosure")
@@ -991,7 +1025,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         disclosure.isSelectable = true
         disclosure.drawsBackground = false
         disclosure.font = .systemFont(ofSize: 13)
-        disclosure.textContainerInset = NSSize(width: 12, height: 12)
+        disclosure.textContainerInset = NSSize(width: 0, height: 4)
         disclosure.isVerticallyResizable = true
         disclosure.isHorizontallyResizable = false
         disclosure.autoresizingMask = [.width]
@@ -1000,10 +1034,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let scroll = NSScrollView()
         scroll.identifier = NSUserInterfaceItemIdentifier("settings.firstRunDisclosure.scroll")
         scroll.setAccessibilityIdentifier("settings.firstRunDisclosure.scroll")
+        scroll.setAccessibilityLabel("首次运行披露")
         scroll.hasVerticalScroller = true
-        scroll.borderType = .bezelBorder
+        scroll.hasHorizontalScroller = false
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = false
         scroll.documentView = disclosure
         scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.heightAnchor.constraint(equalToConstant: 220).isActive = true
+        let disclosureSurface = NativeGroupedSurface(
+            title: "完整披露",
+            identifier: "settings.firstRun.disclosure",
+            accessibilityLabel: "首次运行披露",
+            rows: [scroll]
+        )
         let continueButton = NSButton(
             title: "继续：查找 EPD-nRF5",
             target: self,
@@ -1017,35 +1061,35 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         view.addSubview(title)
         view.addSubview(detail)
         view.addSubview(summaries)
-        view.addSubview(scroll)
+        view.addSubview(disclosureSurface)
         view.addSubview(continueButton)
         NSLayoutConstraint.activate([
             title.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 30),
-            title.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 32),
+            title.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             detail.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 18),
             detail.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            detail.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor),
             summaries.topAnchor.constraint(equalTo: detail.bottomAnchor, constant: 16),
             summaries.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            summaries.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -32),
-            scroll.topAnchor.constraint(equalTo: summaries.bottomAnchor, constant: 16),
-            scroll.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -32),
-            continueButton.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 16),
+            summaries.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            disclosureSurface.topAnchor.constraint(equalTo: summaries.bottomAnchor, constant: 16),
+            disclosureSurface.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            disclosureSurface.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            continueButton.topAnchor.constraint(equalTo: disclosureSurface.bottomAnchor, constant: 16),
             continueButton.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            continueButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -28),
+            continueButton.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -28),
         ])
         view.translatesAutoresizingMaskIntoConstraints = false
         settingsPage.rootView.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(view)
         container.addSubview(settingsPage.rootView)
-        for child in [view, settingsPage.rootView] {
-            NSLayoutConstraint.activate([
-                child.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-                child.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-                child.topAnchor.constraint(equalTo: container.topAnchor),
-                child.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            ])
-        }
+        MainWindowChrome.pinReadingColumn(view, in: container)
+        NSLayoutConstraint.activate([
+            settingsPage.rootView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            settingsPage.rootView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            settingsPage.rootView.topAnchor.constraint(equalTo: container.topAnchor),
+            settingsPage.rootView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
         view.isHidden = true
         return container
     }
@@ -1056,17 +1100,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let regular = displayPage.rootView
         let onboarding = makeOnboardingBind()
         onboarding.identifier = NSUserInterfaceItemIdentifier("display.onboarding")
+        regular.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(regular)
         view.addSubview(onboarding)
-        for child in [regular, onboarding] {
-            child.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                child.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-                child.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                child.topAnchor.constraint(equalTo: view.topAnchor),
-                child.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            ])
-        }
+        NSLayoutConstraint.activate([
+            regular.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            regular.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            regular.topAnchor.constraint(equalTo: view.topAnchor),
+            regular.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        MainWindowChrome.pinReadingColumn(onboarding, in: view)
         return view
     }
 
@@ -1093,10 +1136,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let candidates = NSStackView()
         candidates.identifier = NSUserInterfaceItemIdentifier("onboarding.bind.candidates")
         candidates.setAccessibilityIdentifier("onboarding.bind.candidates")
+        candidates.setAccessibilityLabel("可绑定显示器")
         candidates.orientation = .vertical
         candidates.alignment = .leading
-        candidates.spacing = 10
-        candidates.translatesAutoresizingMaskIntoConstraints = false
+        candidates.spacing = 8
+        let devices = NativeGroupedSurface(
+            title: "附近的显示器",
+            identifier: "onboarding.bind.devices",
+            accessibilityLabel: "附近的显示器",
+            rows: [candidates]
+        )
         let rescan = NSButton(title: "重新扫描", target: self, action: #selector(rescanOnboardingDisplays))
         rescan.identifier = NSUserInterfaceItemIdentifier("onboarding.bind.rescan")
         rescan.setAccessibilityIdentifier("onboarding.bind.rescan")
@@ -1115,23 +1164,23 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         view.addSubview(title)
         view.addSubview(detail)
         view.addSubview(status)
-        view.addSubview(candidates)
+        view.addSubview(devices)
         view.addSubview(actions)
         NSLayoutConstraint.activate([
             step.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 30),
-            step.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 32),
+            step.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             title.topAnchor.constraint(equalTo: step.bottomAnchor, constant: 8),
             title.leadingAnchor.constraint(equalTo: step.leadingAnchor),
             detail.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 12),
             detail.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            detail.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -32),
+            detail.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor),
             status.topAnchor.constraint(equalTo: detail.bottomAnchor, constant: 18),
             status.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            status.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -32),
-            candidates.topAnchor.constraint(equalTo: status.bottomAnchor, constant: 18),
-            candidates.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            candidates.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -32),
-            actions.topAnchor.constraint(greaterThanOrEqualTo: candidates.bottomAnchor, constant: 22),
+            status.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor),
+            devices.topAnchor.constraint(equalTo: status.bottomAnchor, constant: 18),
+            devices.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            devices.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            actions.topAnchor.constraint(greaterThanOrEqualTo: devices.bottomAnchor, constant: 22),
             actions.leadingAnchor.constraint(equalTo: title.leadingAnchor),
             actions.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -28),
         ])
@@ -1146,26 +1195,28 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         title.identifier = NSUserInterfaceItemIdentifier("section.overview.title")
         title.translatesAutoresizingMaskIntoConstraints = false
 
-        let account = makeStatusCard(
-            identifier: "overview.card.account",
-            title: "Codex Account",
-            symbol: "person.crop.circle.fill"
+        let health = NativeGroupedSurface(
+            title: "状态",
+            identifier: "overview.health",
+            accessibilityLabel: "账户、本机活动与 Bound Display 状态",
+            rows: [
+                makeHealthRow(
+                    identifier: "overview.card.account",
+                    title: "Codex Account",
+                    symbol: "person.crop.circle.fill"
+                ),
+                makeHealthRow(
+                    identifier: "overview.card.activity",
+                    title: "本机活动",
+                    symbol: "doc.text.fill"
+                ),
+                makeHealthRow(
+                    identifier: "overview.card.display",
+                    title: "Bound Display",
+                    symbol: "display"
+                ),
+            ]
         )
-        let local = makeStatusCard(
-            identifier: "overview.card.activity",
-            title: "本机活动",
-            symbol: "doc.text.fill"
-        )
-        let display = makeStatusCard(
-            identifier: "overview.card.display",
-            title: "Bound Display",
-            symbol: "display"
-        )
-        let cards = NSStackView(views: [account, local, display])
-        cards.orientation = .horizontal
-        cards.distribution = .fillEqually
-        cards.spacing = 16
-        cards.translatesAutoresizingMaskIntoConstraints = false
 
         let epd = makeEPDPreview()
         let refresh = NSButton(title: "加载中", target: self, action: #selector(performPrimaryAction))
@@ -1188,65 +1239,79 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         actions.spacing = 12
         actions.translatesAutoresizingMaskIntoConstraints = false
 
-        view.addSubview(title)
-        view.addSubview(cards)
-        view.addSubview(epd)
-        view.addSubview(actions)
+        let column = NSView()
+        view.addSubview(column)
+        MainWindowChrome.pinReadingColumn(column, in: view)
+        column.addSubview(title)
+        column.addSubview(health)
+        column.addSubview(epd)
+        column.addSubview(actions)
         NSLayoutConstraint.activate([
-            title.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 30),
-            title.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 32),
-            cards.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 24),
-            cards.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            cards.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -32),
-            cards.heightAnchor.constraint(equalToConstant: 104),
-            epd.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            epd.topAnchor.constraint(equalTo: cards.bottomAnchor, constant: 28),
+            title.topAnchor.constraint(equalTo: column.safeAreaLayoutGuide.topAnchor, constant: 30),
+            title.leadingAnchor.constraint(equalTo: column.leadingAnchor),
+            health.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 20),
+            health.leadingAnchor.constraint(equalTo: column.leadingAnchor),
+            health.trailingAnchor.constraint(equalTo: column.trailingAnchor),
+            epd.centerXAnchor.constraint(equalTo: column.centerXAnchor),
+            epd.topAnchor.constraint(equalTo: health.bottomAnchor, constant: 24),
             epd.widthAnchor.constraint(equalToConstant: 600),
-            epd.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -96),
+            epd.widthAnchor.constraint(lessThanOrEqualTo: column.widthAnchor),
             epd.heightAnchor.constraint(equalTo: epd.widthAnchor, multiplier: 3.0 / 4.0),
             actions.topAnchor.constraint(equalTo: epd.bottomAnchor, constant: 22),
             actions.centerXAnchor.constraint(equalTo: epd.centerXAnchor),
-            actions.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
+            actions.bottomAnchor.constraint(lessThanOrEqualTo: column.safeAreaLayoutGuide.bottomAnchor, constant: -24),
         ])
         return view
     }
 
-    private func makeStatusCard(identifier: String, title: String, symbol: String) -> NSView {
-        let card = AdaptiveCardView()
-        card.identifier = NSUserInterfaceItemIdentifier(identifier)
-        card.setAccessibilityIdentifier(identifier)
-        card.setAccessibilityLabel(title)
+    private func makeHealthRow(identifier: String, title: String, symbol: String) -> NSView {
+        let row = NSStackView()
+        row.identifier = NSUserInterfaceItemIdentifier(identifier)
+        row.setAccessibilityElement(true)
+        row.setAccessibilityRole(.group)
+        row.setAccessibilityIdentifier(identifier)
+        row.setAccessibilityLabel(title)
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 10
+        row.edgeInsets = NSEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
 
         let icon = NSImageView()
         icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         icon.setAccessibilityElement(false)
         icon.contentTintColor = .systemGreen
-        icon.translatesAutoresizingMaskIntoConstraints = false
         icon.identifier = NSUserInterfaceItemIdentifier("\(identifier).icon")
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 18).isActive = true
+
         let titleField = NSTextField(labelWithString: title)
-        titleField.font = .systemFont(ofSize: 14, weight: .semibold)
-        titleField.translatesAutoresizingMaskIntoConstraints = false
+        titleField.font = .systemFont(ofSize: 13)
+        titleField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
         let status = NSTextField(labelWithString: "—")
         status.textColor = .systemGreen
         status.font = .systemFont(ofSize: 13, weight: .medium)
+        status.alignment = .right
         status.identifier = NSUserInterfaceItemIdentifier("\(identifier).status")
         status.setAccessibilityIdentifier("\(identifier).status")
-        status.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(icon)
-        card.addSubview(titleField)
-        card.addSubview(status)
-        NSLayoutConstraint.activate([
-            icon.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
-            icon.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: 24),
-            icon.heightAnchor.constraint(equalToConstant: 24),
-            titleField.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 14),
-            titleField.topAnchor.constraint(equalTo: card.topAnchor, constant: 24),
-            status.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
-            status.topAnchor.constraint(equalTo: titleField.bottomAnchor, constant: 5),
-            status.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -16),
-        ])
-        return card
+        status.setContentHuggingPriority(.required, for: .horizontal)
+
+        row.addArrangedSubview(icon)
+        row.addArrangedSubview(titleField)
+        row.addArrangedSubview(status)
+        return row
+    }
+
+    private static func wrappingCopy(identifier: String, text: String) -> NSTextField {
+        let field = NSTextField(wrappingLabelWithString: text)
+        field.identifier = NSUserInterfaceItemIdentifier(identifier)
+        field.setAccessibilityIdentifier(identifier)
+        field.setAccessibilityLabel(text)
+        field.font = .systemFont(ofSize: 13, weight: .medium)
+        field.maximumNumberOfLines = 0
+        field.setContentCompressionResistancePriority(.required, for: .vertical)
+        return field
     }
 
     private func makeEPDPreview() -> NSView {
@@ -1303,6 +1368,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             Self.search(identifier: "settings.regular", from: settings)?.isHidden = false
             Self.search(identifier: "settings.firstRun", from: settings)?.isHidden = true
             Self.search(identifier: "settings.firstRun.blocks", from: settings)?.isHidden = true
+            Self.search(identifier: "settings.firstRun.disclosure", from: settings)?.isHidden = true
             Self.search(identifier: "settings.firstRunDisclosure.scroll", from: settings)?.isHidden = true
             Self.search(identifier: "settings.firstRun.continue", from: settings)?.isHidden = true
         }
@@ -1324,6 +1390,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         (Self.search(identifier: "settings.firstRun.summary", from: settings) as? NSTextField)?.stringValue =
             showsResetProgress ? "正在清除本机 UsageInk 数据与偏好，请稍候。" : "第 1 步：先了解数据边界，再查找显示器。"
         Self.search(identifier: "settings.firstRun.blocks", from: settings)?.isHidden = !showsDisclosure || showsResetProgress
+        Self.search(identifier: "settings.firstRun.disclosure", from: settings)?.isHidden = !showsDisclosure || showsResetProgress
         Self.search(identifier: "settings.firstRunDisclosure.scroll", from: settings)?.isHidden = !showsDisclosure || showsResetProgress
         let continueButton = Self.search(identifier: "settings.firstRun.continue", from: settings) as? NSButton
         continueButton?.isHidden = !showsDisclosure || showsResetProgress
@@ -1750,6 +1817,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         selectSection(section)
+        window?.makeFirstResponder(sender)
     }
 
     @objc private func performPrimaryAction() {
@@ -1912,6 +1980,64 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     @objc private func showSources() {
         selectSection(.sources)
     }
+
+    private func updateVisibleSections() {
+        let hidePages = !emptyStateField.isHidden
+        for (candidate, view) in sectionViews {
+            view.isHidden = hidePages || candidate != selectedSection
+        }
+    }
+
+    private func applySidebarSearch(_ query: String) {
+        var hits = 0
+        for case let button as NSButton in sidebarStack.arrangedSubviews {
+            guard let raw = button.identifier?.rawValue,
+                  let section = MainWindowSection(
+                    rawValue: raw.replacingOccurrences(of: "sidebar.", with: "")
+                  ) else {
+                continue
+            }
+            let matches = MainWindowChrome.section(section, matches: query)
+            button.isHidden = !matches
+            if matches {
+                hits += 1
+            }
+        }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        emptyStateField.isHidden = trimmed.isEmpty || hits > 0
+        updateVisibleSections()
+    }
+
+    @objc private func searchFieldDidChange(_ sender: NSSearchField) {
+        applySidebarSearch(sender.stringValue)
+    }
+
+    @objc private func toolbarRefresh(_ sender: Any?) {
+        submit?(.refreshNow)
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.flexibleSpace, MainWindowChrome.searchItemIdentifier, MainWindowChrome.refreshItemIdentifier]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    func toolbar(
+        _ toolbar: NSToolbar,
+        itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
+        willBeInsertedIntoToolbar flag: Bool
+    ) -> NSToolbarItem? {
+        switch itemIdentifier {
+        case MainWindowChrome.searchItemIdentifier:
+            return searchToolbarItem
+        case MainWindowChrome.refreshItemIdentifier:
+            return refreshToolbarItem
+        default:
+            return nil
+        }
+    }
 }
 
 private final class EPDMatteView: NSView {
@@ -1924,30 +2050,5 @@ private final class EPDMatteView: NSView {
         let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 8, dy: 8), xRadius: 10, yRadius: 10)
         border.lineWidth = 14
         border.stroke()
-    }
-}
-
-private final class AdaptiveCardView: NSView {
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        updateColors()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateColors()
-    }
-
-    private func updateColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-            layer?.borderColor = NSColor.separatorColor.cgColor
-        }
-        layer?.borderWidth = 1
-        layer?.cornerRadius = 8
     }
 }

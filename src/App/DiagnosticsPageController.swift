@@ -8,12 +8,13 @@ final class DiagnosticsPageController: NSObject {
     private let headline = NSTextField(labelWithString: "显示器诊断")
     private let lede = NSTextField(wrappingLabelWithString: "")
     private let log = NSTextView()
-    private let inspection = NSStackView()
+    private let logScroll = NSScrollView()
     private let msbLeft = NSSegmentedControl()
     private let blackPolarity = NSSegmentedControl()
     private let redPolarity = NSSegmentedControl()
     private let primary = NSButton()
     private let cancel = NSButton()
+    private var inspection: NativeGroupedSurface!
 
     private var state: DisplayDiagnosticsState = .intro(.unavailable(.notReady))
     private var reviewContext: ReviewContext?
@@ -72,6 +73,7 @@ final class DiagnosticsPageController: NSObject {
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
         scroll.documentView = document
         scroll.translatesAutoresizingMaskIntoConstraints = false
         rootView.addSubview(scroll)
@@ -97,7 +99,7 @@ final class DiagnosticsPageController: NSObject {
             identifier: "diagnostics.headline",
             accessibilityLabel: "诊断状态"
         )
-        headline.font = .systemFont(ofSize: 30, weight: .semibold)
+        headline.font = .systemFont(ofSize: 28, weight: .semibold)
 
         configureLabel(
             lede,
@@ -111,73 +113,12 @@ final class DiagnosticsPageController: NSObject {
         let heading = NSStackView(views: [sectionTitle, headline, lede])
         heading.orientation = .vertical
         heading.alignment = .leading
-        heading.spacing = 8
+        heading.spacing = 7
 
-        let scopeCard = DiagnosticsPageCard()
-        scopeCard.identifier = NSUserInterfaceItemIdentifier("diagnostics.card.scope")
-        scopeCard.setAccessibilityIdentifier("diagnostics.card.scope")
-        scopeCard.setAccessibilityLabel("设备与测试范围")
-        let scopeTitle = cardTitle("设备与测试范围")
-        let device = fact(
-            title: "设备",
-            value: "EPD-nRF5 · 4.2 英寸 · 400×300 · UC8176 BWR",
-            identifier: "diagnostics.fact.device"
-        )
-        let scope = fact(
-            title: "范围",
-            value: "RAW 原始平面 · RLE advertised · 连接恢复",
-            identifier: "diagnostics.fact.scope"
-        )
-        embed([scopeTitle, device, scope], in: scopeCard)
-
-        let evidenceCard = DiagnosticsPageCard()
-        evidenceCard.identifier = NSUserInterfaceItemIdentifier("diagnostics.card.evidence")
-        evidenceCard.setAccessibilityIdentifier("diagnostics.card.evidence")
-        evidenceCard.setAccessibilityLabel("安全与证据边界")
-        let evidenceTitle = cardTitle("安全与证据边界")
-        let safety = fact(
-            title: "写入边界",
-            value: "不会更改 firmware、FDS 或 wakeup",
-            identifier: "diagnostics.fact.safety"
-        )
-        let evidence = fact(
-            title: "证据",
-            value: "只记录结果，不保留内容",
-            identifier: "diagnostics.fact.evidence"
-        )
-        embed([evidenceTitle, safety, evidence], in: evidenceCard)
-
-        let facts = NSStackView(views: [scopeCard, evidenceCard])
-        facts.orientation = .horizontal
-        facts.alignment = .top
-        facts.distribution = .fillEqually
-        facts.spacing = 18
-        scopeCard.heightAnchor.constraint(equalTo: evidenceCard.heightAnchor).isActive = true
-
-        let logTitle = NSTextField(labelWithString: "运行日志")
-        logTitle.font = .systemFont(ofSize: 13, weight: .semibold)
-        logTitle.textColor = .secondaryLabelColor
-        log.identifier = NSUserInterfaceItemIdentifier("diagnostics.log")
-        log.setAccessibilityIdentifier("diagnostics.log")
-        log.isEditable = false
-        log.isSelectable = false
-        log.isRichText = false
-        log.drawsBackground = true
-        log.backgroundColor = NSColor(calibratedWhite: 0.075, alpha: 1)
-        log.textColor = NSColor(calibratedWhite: 0.9, alpha: 1)
-        log.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        log.textContainerInset = NSSize(width: 16, height: 14)
-        log.wantsLayer = true
-        log.layer?.cornerRadius = 10
-        log.translatesAutoresizingMaskIntoConstraints = false
-        log.heightAnchor.constraint(equalToConstant: 128).isActive = true
-        let logStack = NSStackView(views: [logTitle, log])
-        logStack.orientation = .vertical
-        logStack.alignment = .leading
-        logStack.spacing = 8
-        log.widthAnchor.constraint(equalTo: logStack.widthAnchor).isActive = true
-
-        configureInspection()
+        let scopeCard = makeScopeSurface()
+        let evidenceCard = makeEvidenceSurface()
+        let logCard = makeLogSurface()
+        inspection = makeInspectionSurface()
         configureButton(
             primary,
             title: "开始诊断",
@@ -196,61 +137,152 @@ final class DiagnosticsPageController: NSObject {
         actions.orientation = .horizontal
         actions.spacing = 10
 
-        let content = NSStackView(views: [heading, facts, logStack, inspection, actions])
+        let content = NSStackView(views: [
+            heading, scopeCard, evidenceCard, logCard, inspection, actions,
+        ])
         content.orientation = .vertical
         content.alignment = .leading
-        content.spacing = 20
+        content.spacing = 18
         content.translatesAutoresizingMaskIntoConstraints = false
         document.addSubview(content)
+        let fillWidth = content.widthAnchor.constraint(
+            equalTo: document.widthAnchor,
+            constant: -56
+        )
+        fillWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 32),
-            content.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -32),
-            content.topAnchor.constraint(equalTo: document.topAnchor, constant: 26),
-            content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -26),
+            content.centerXAnchor.constraint(equalTo: document.centerXAnchor),
+            content.widthAnchor.constraint(lessThanOrEqualToConstant: 720),
+            fillWidth,
+            content.leadingAnchor.constraint(
+                greaterThanOrEqualTo: document.leadingAnchor,
+                constant: 28
+            ),
+            content.trailingAnchor.constraint(
+                lessThanOrEqualTo: document.trailingAnchor,
+                constant: -28
+            ),
+            content.topAnchor.constraint(equalTo: document.topAnchor, constant: 24),
+            content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -28),
             heading.widthAnchor.constraint(equalTo: content.widthAnchor),
-            facts.widthAnchor.constraint(equalTo: content.widthAnchor),
-            logStack.widthAnchor.constraint(equalTo: content.widthAnchor),
+            scopeCard.widthAnchor.constraint(equalTo: content.widthAnchor),
+            evidenceCard.widthAnchor.constraint(equalTo: content.widthAnchor),
+            logCard.widthAnchor.constraint(equalTo: content.widthAnchor),
             inspection.widthAnchor.constraint(equalTo: content.widthAnchor),
         ])
     }
 
-    private func configureInspection() {
-        inspection.identifier = NSUserInterfaceItemIdentifier("diagnostics.inspection")
-        inspection.setAccessibilityIdentifier("diagnostics.inspection")
-        inspection.setAccessibilityLabel("目视检查")
-        inspection.orientation = .vertical
-        inspection.alignment = .leading
-        inspection.spacing = 10
+    private func makeScopeSurface() -> NativeGroupedSurface {
+        NativeGroupedSurface(
+            title: "设备与测试范围",
+            identifier: "diagnostics.card.scope",
+            accessibilityLabel: "设备与测试范围",
+            rows: [
+                factRow(
+                    title: "设备",
+                    value: "EPD-nRF5 · 4.2 英寸 · 400×300 · UC8176 BWR",
+                    identifier: "diagnostics.fact.device"
+                ),
+                factRow(
+                    title: "范围",
+                    value: "RAW 原始平面 · RLE advertised · 连接恢复",
+                    identifier: "diagnostics.fact.scope"
+                ),
+            ]
+        )
+    }
 
-        let title = NSTextField(labelWithString: "逐项目视确认")
-        title.font = .systemFont(ofSize: 15, weight: .semibold)
-        let note = NSTextField(wrappingLabelWithString: "每项都必须明确选择“通过”或“失败”，完成后才能提交。")
-        note.textColor = .secondaryLabelColor
-        note.font = .systemFont(ofSize: 12)
-        inspection.addArrangedSubview(title)
-        inspection.addArrangedSubview(note)
-        let msbRow = inspectionRow(
-            title: "MSB-left",
-            control: msbLeft,
-            identifier: "diagnostics.inspection.msbLeft",
-            accessibilityLabel: "MSB-left 目视检查"
+    private func makeEvidenceSurface() -> NativeGroupedSurface {
+        NativeGroupedSurface(
+            title: "安全与证据边界",
+            identifier: "diagnostics.card.evidence",
+            accessibilityLabel: "安全与证据边界",
+            rows: [
+                factRow(
+                    title: "写入边界",
+                    value: "不会更改 firmware、FDS 或 wakeup",
+                    identifier: "diagnostics.fact.safety"
+                ),
+                factRow(
+                    title: "证据",
+                    value: "只记录结果，不保留内容",
+                    identifier: "diagnostics.fact.evidence"
+                ),
+            ]
         )
-        let blackRow = inspectionRow(
-            title: "黑极性 · 1=white / 0=black",
-            control: blackPolarity,
-            identifier: "diagnostics.inspection.blackPolarity",
-            accessibilityLabel: "黑极性目视检查"
+    }
+
+    private func makeLogSurface() -> NativeGroupedSurface {
+        configureLog()
+        return NativeGroupedSurface(
+            title: "运行日志",
+            identifier: "diagnostics.card.log",
+            accessibilityLabel: "运行日志",
+            rows: [logScroll]
         )
-        let redRow = inspectionRow(
-            title: "红极性 · 0=red / 1=not-red",
-            control: redPolarity,
-            identifier: "diagnostics.inspection.redPolarity",
-            accessibilityLabel: "红极性目视检查"
+    }
+
+    private func makeInspectionSurface() -> NativeGroupedSurface {
+        NativeGroupedSurface(
+            title: "逐项目视确认",
+            caption: "每项都必须明确选择“通过”或“失败”，完成后才能提交。",
+            identifier: "diagnostics.inspection",
+            accessibilityLabel: "目视检查",
+            rows: [
+                inspectionRow(
+                    title: "MSB-left",
+                    control: msbLeft,
+                    identifier: "diagnostics.inspection.msbLeft",
+                    accessibilityLabel: "MSB-left 目视检查"
+                ),
+                inspectionRow(
+                    title: "黑极性 · 1=white / 0=black",
+                    control: blackPolarity,
+                    identifier: "diagnostics.inspection.blackPolarity",
+                    accessibilityLabel: "黑极性目视检查"
+                ),
+                inspectionRow(
+                    title: "红极性 · 0=red / 1=not-red",
+                    control: redPolarity,
+                    identifier: "diagnostics.inspection.redPolarity",
+                    accessibilityLabel: "红极性目视检查"
+                ),
+            ]
         )
-        for row in [msbRow, blackRow, redRow] {
-            inspection.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: inspection.widthAnchor).isActive = true
-        }
+    }
+
+    private func configureLog() {
+        log.identifier = NSUserInterfaceItemIdentifier("diagnostics.log")
+        log.setAccessibilityIdentifier("diagnostics.log")
+        log.isEditable = false
+        log.isSelectable = false
+        log.isRichText = false
+        log.drawsBackground = false
+        log.textColor = .textColor
+        log.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        log.textContainerInset = NSSize(width: 0, height: 8)
+        log.minSize = .zero
+        log.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        log.isVerticallyResizable = true
+        log.isHorizontallyResizable = false
+        log.autoresizingMask = [.width]
+        log.textContainer?.widthTracksTextView = true
+        log.textContainer?.lineFragmentPadding = 0
+        log.frame = NSRect(x: 0, y: 0, width: 100, height: 128)
+
+        logScroll.identifier = NSUserInterfaceItemIdentifier("diagnostics.log.scroll")
+        logScroll.setAccessibilityIdentifier("diagnostics.log.scroll")
+        logScroll.setAccessibilityLabel("诊断日志")
+        logScroll.translatesAutoresizingMaskIntoConstraints = false
+        logScroll.hasVerticalScroller = true
+        logScroll.hasHorizontalScroller = false
+        logScroll.autohidesScrollers = true
+        logScroll.borderType = .noBorder
+        logScroll.drawsBackground = false
+        logScroll.documentView = log
+        logScroll.heightAnchor.constraint(equalToConstant: 128).isActive = true
+        logScroll.setContentHuggingPriority(.required, for: .vertical)
+        logScroll.setContentCompressionResistancePriority(.required, for: .vertical)
     }
 
     private func inspectionRow(
@@ -259,9 +291,10 @@ final class DiagnosticsPageController: NSObject {
         identifier: String,
         accessibilityLabel: String
     ) -> NSView {
-        let label = NSTextField(labelWithString: title)
+        let label = NSTextField(wrappingLabelWithString: title)
         label.font = .systemFont(ofSize: 12, weight: .medium)
         label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         control.segmentCount = 2
         control.setLabel("通过", forSegment: 0)
         control.setLabel("失败", forSegment: 1)
@@ -279,47 +312,32 @@ final class DiagnosticsPageController: NSObject {
         row.alignment = .centerY
         row.distribution = .fill
         row.spacing = 16
+        row.edgeInsets = NSEdgeInsets(top: 7, left: 0, bottom: 7, right: 0)
         return row
     }
 
-    private func fact(title: String, value: String, identifier: String) -> NSView {
+    private func factRow(title: String, value: String, identifier: String) -> NSView {
         let titleField = NSTextField(labelWithString: title)
-        titleField.font = .systemFont(ofSize: 11, weight: .semibold)
+        titleField.font = .systemFont(ofSize: 12, weight: .semibold)
         titleField.textColor = .secondaryLabelColor
+        titleField.setContentHuggingPriority(.required, for: .horizontal)
+        titleField.widthAnchor.constraint(equalToConstant: 78).isActive = true
+
         let valueField = NSTextField(wrappingLabelWithString: value)
         configureLabel(
             valueField,
             identifier: identifier,
             accessibilityLabel: "\(title)：\(value)"
         )
-        valueField.font = .systemFont(ofSize: 13, weight: .medium)
-        valueField.maximumNumberOfLines = 0
-        let stack = NSStackView(views: [titleField, valueField])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 3
-        return stack
-    }
+        valueField.maximumNumberOfLines = 3
+        valueField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-    private func cardTitle(_ title: String) -> NSTextField {
-        let field = NSTextField(labelWithString: title)
-        field.font = .systemFont(ofSize: 15, weight: .semibold)
-        return field
-    }
-
-    private func embed(_ views: [NSView], in card: NSView) {
-        let stack = NSStackView(views: views)
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
-        ])
+        let row = NSStackView(views: [titleField, valueField])
+        row.orientation = .horizontal
+        row.alignment = .top
+        row.spacing = 12
+        row.edgeInsets = NSEdgeInsets(top: 7, left: 0, bottom: 7, right: 0)
+        return row
     }
 
     private func configureLabel(
@@ -562,31 +580,5 @@ private struct DiagnosticsPageProjection {
         case .blackPolarity: "黑极性"
         case .redPolarity: "红极性"
         }
-    }
-}
-
-@MainActor
-private final class DiagnosticsPageCard: NSView {
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        updateColors()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateColors()
-    }
-
-    private func updateColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-            layer?.borderColor = NSColor.separatorColor.cgColor
-        }
-        layer?.cornerRadius = 12
-        layer?.borderWidth = 1
     }
 }

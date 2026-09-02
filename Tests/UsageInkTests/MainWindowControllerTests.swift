@@ -82,6 +82,8 @@ final class MainWindowControllerTests: XCTestCase {
         ] {
             XCTAssertNotNil(controller.view(withIdentifier: identifier))
         }
+        XCTAssertTrue(controller.view(withIdentifier: "settings.firstRun.blocks") is NativeGroupedSurface)
+        XCTAssertTrue(controller.view(withIdentifier: "settings.firstRun.disclosure") is NativeGroupedSurface)
         let disclosure = try XCTUnwrap(
             controller.view(withIdentifier: "settings.firstRunDisclosure") as? NSTextView
         )
@@ -908,15 +910,63 @@ final class MainWindowControllerTests: XCTestCase {
     func testStatusCardsResolveDynamicColorInDarkAppearance() throws {
         let controller = MainWindowController(snapshot: Self.unknownSnapshot)
         let window = try XCTUnwrap(controller.hostedWindow)
+        let health = try XCTUnwrap(controller.view(withIdentifier: "overview.health") as? NativeGroupedSurface)
+        let body = try XCTUnwrap(controller.view(withIdentifier: "overview.health.body"))
         window.appearance = NSAppearance(named: .aqua)
-        window.contentView?.viewDidChangeEffectiveAppearance()
-        let card = try XCTUnwrap(controller.view(withIdentifier: "overview.card.account"))
-        let aquaBackground = try XCTUnwrap(card.layer?.backgroundColor)
+        health.viewDidChangeEffectiveAppearance()
+        health.layoutSubtreeIfNeeded()
+        let aquaBackground = try XCTUnwrap(body.layer?.backgroundColor)
         window.appearance = NSAppearance(named: .darkAqua)
-        window.contentView?.viewDidChangeEffectiveAppearance()
-        let darkBackground = try XCTUnwrap(card.layer?.backgroundColor)
+        health.viewDidChangeEffectiveAppearance()
+        health.layoutSubtreeIfNeeded()
+        let darkBackground = try XCTUnwrap(body.layer?.backgroundColor)
         XCTAssertNotEqual(aquaBackground, darkBackground)
         XCTAssertEqual(window.backgroundColor, .windowBackgroundColor)
+    }
+
+    func testOverviewAndOnboardingInfoLayersUseGroupedInsetSurfaces() throws {
+        let controller = MainWindowController(snapshot: Self.unknownSnapshot)
+        let health = try XCTUnwrap(controller.view(withIdentifier: "overview.health") as? NativeGroupedSurface)
+        XCTAssertEqual(health.accessibilityIdentifier(), "overview.health")
+        XCTAssertEqual(health.accessibilityRole(), .group)
+        XCTAssertNotNil(controller.view(withIdentifier: "overview.health.body"))
+        XCTAssertFalse(controller.view(withIdentifier: "overview.epd") is NativeGroupedSurface)
+        for identifier in ["overview.card.account", "overview.card.activity", "overview.card.display"] {
+            let row = try XCTUnwrap(controller.view(withIdentifier: identifier), identifier)
+            XCTAssertFalse(row is NativeGroupedSurface, identifier)
+            XCTAssertTrue(Self.enclosingGroupedSurface(from: row) === health, identifier)
+            XCTAssertNotNil(controller.view(withIdentifier: "\(identifier).status"), identifier)
+            XCTAssertNotNil(controller.view(withIdentifier: "\(identifier).icon"), identifier)
+        }
+        XCTAssertFalse(Self.ancestryContainsGlass(from: health))
+        XCTAssertFalse(Self.ancestryContainsGlass(from: try XCTUnwrap(controller.view(withIdentifier: "overview.epd"))))
+
+        controller.selectSection(.settings)
+        XCTAssertTrue(controller.view(withIdentifier: "settings.firstRun.blocks") is NativeGroupedSurface)
+        XCTAssertTrue(controller.view(withIdentifier: "settings.firstRun.disclosure") is NativeGroupedSurface)
+        let scroll = try XCTUnwrap(
+            controller.view(withIdentifier: "settings.firstRunDisclosure.scroll") as? NSScrollView
+        )
+        XCTAssertEqual(scroll.borderType, .noBorder)
+        XCTAssertFalse(scroll.drawsBackground)
+        XCTAssertNotNil(Self.enclosingGroupedSurface(from: scroll))
+
+        controller.selectSection(.display)
+        XCTAssertTrue(controller.view(withIdentifier: "onboarding.bind.devices") is NativeGroupedSurface)
+        XCTAssertTrue(controller.view(withIdentifier: "onboarding.bind.candidates") is NSStackView)
+
+        controller.selectSection(.contentStyle)
+        XCTAssertTrue(controller.view(withIdentifier: "onboarding.style.cards") is NativeGroupedSurface)
+        XCTAssertTrue(controller.view(withIdentifier: "onboarding.result.summary") is NativeGroupedSurface)
+        XCTAssertTrue(controller.view(withIdentifier: "onboarding.result.failure.summary") is NativeGroupedSurface)
+        for identifier in [
+            "onboarding.style.balanced",
+            "onboarding.style.quotaFocus",
+            "onboarding.style.activityFocus",
+        ] {
+            let button = try XCTUnwrap(controller.view(withIdentifier: identifier) as? NSButton, identifier)
+            XCTAssertNotNil(Self.enclosingGroupedSurface(from: button), identifier)
+        }
     }
 
     func testSidebarNavigationReusesTheMainWindowAndChangesSections() throws {
@@ -942,6 +992,10 @@ final class MainWindowControllerTests: XCTestCase {
         XCTAssertEqual(controller.selectedSection, .overview)
         XCTAssertEqual((controller.view(withIdentifier: "section.overview.title") as? NSTextField)?.stringValue, "概览")
         XCTAssertTrue(controller.hostedWindow?.firstResponder === overviewButton)
+        XCTAssertEqual(overviewButton.state, .on)
+        XCTAssertTrue(overviewButton.isAccessibilitySelected())
+        XCTAssertEqual(displayButton.state, .off)
+        XCTAssertFalse(displayButton.isAccessibilitySelected())
     }
 
     func testAccessibilityIdentifiersAndDynamicEPDLabelExposeHonestContent() throws {
@@ -1032,6 +1086,200 @@ final class MainWindowControllerTests: XCTestCase {
         XCTAssertEqual(titles, [
             "概览", "显示器", "内容与样式", "数据来源", "设置", "显示器诊断", "关于",
         ])
+    }
+
+    func testMainWindowUsesSplitViewUnifiedToolbarAndNativeSearchItem() throws {
+        let controller = MainWindowController(snapshot: Self.unknownSnapshot)
+        let window = try XCTUnwrap(controller.hostedWindow)
+        XCTAssertEqual(window.contentMinSize, NSSize(width: 1080, height: 820))
+        XCTAssertGreaterThanOrEqual(window.minSize.width, 1080)
+        XCTAssertGreaterThanOrEqual(window.minSize.height, 820)
+        XCTAssertEqual(window.contentRect(forFrameRect: window.frame).size, NSSize(width: 1168, height: 820))
+        XCTAssertEqual(window.toolbarStyle, .unified)
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        XCTAssertEqual(split.splitViewItems.count, 2)
+        XCTAssertEqual(split.splitViewItems[0].behavior, .sidebar)
+        XCTAssertEqual(split.splitViewItems[1].behavior, .default)
+        XCTAssertEqual(split.splitViewItems[0].minimumThickness, 180)
+        XCTAssertEqual(split.splitViewItems[0].maximumThickness, 280)
+        let surface = try XCTUnwrap(controller.view(withIdentifier: "main.sidebar.surface"))
+        if #available(macOS 26.0, *) {
+            XCTAssertFalse(surface is NSVisualEffectView)
+        } else {
+            let effect = try XCTUnwrap(surface as? NSVisualEffectView)
+            XCTAssertEqual(effect.material, .sidebar)
+            XCTAssertEqual(effect.blendingMode, .behindWindow)
+        }
+        let searchItem = try XCTUnwrap(
+            window.toolbar?.items.first { $0.itemIdentifier.rawValue == "main.search" } as? NSSearchToolbarItem
+        )
+        XCTAssertEqual(searchItem.searchField.identifier?.rawValue, "main.search")
+        XCTAssertEqual(
+            (controller.view(withIdentifier: "main.search") as? NSSearchField)?.identifier?.rawValue,
+            "main.search"
+        )
+        XCTAssertNotNil(window.toolbar?.items.first { $0.itemIdentifier.rawValue == "main.refresh" })
+        XCTAssertFalse(Self.ancestryContainsGlass(from: try XCTUnwrap(controller.view(withIdentifier: "overview.epd"))))
+        XCTAssertFalse(Self.ancestryContainsGlass(from: try XCTUnwrap(controller.view(withIdentifier: "section.overview"))))
+    }
+
+    func testSidebarSurfaceDoesNotCoverSplitViewGlassOnMacOS26() throws {
+        let controller = MainWindowController(snapshot: Self.unknownSnapshot)
+        let surface = try XCTUnwrap(controller.view(withIdentifier: "main.sidebar.surface"))
+        if #available(macOS 26.0, *) {
+            XCTAssertFalse(surface is NSVisualEffectView)
+        } else {
+            let effect = try XCTUnwrap(surface as? NSVisualEffectView)
+            XCTAssertEqual(effect.material, .sidebar)
+        }
+    }
+
+    func testSidebarSelectionUsesNativeStateAndStretchesWithSidebarWidth() throws {
+        let controller = MainWindowController(snapshot: Self.unknownSnapshot)
+        let window = try XCTUnwrap(controller.hostedWindow)
+        layoutMainWindow(window, width: 1168)
+        let sidebar = try XCTUnwrap(controller.view(withIdentifier: "main.sidebar") as? NSStackView)
+        let overview = try XCTUnwrap(controller.view(withIdentifier: "sidebar.overview") as? NSButton)
+        let display = try XCTUnwrap(controller.view(withIdentifier: "sidebar.display") as? NSButton)
+        XCTAssertEqual(overview.bezelStyle, .recessed)
+        XCTAssertTrue(overview.isBordered)
+        XCTAssertFalse(display.isBordered)
+        XCTAssertEqual(overview.state, .on)
+        XCTAssertTrue(overview.isAccessibilitySelected())
+        XCTAssertEqual(display.state, .off)
+        XCTAssertFalse(display.isAccessibilitySelected())
+        XCTAssertEqual(overview.frame.width, sidebar.bounds.width, accuracy: 1)
+        XCTAssertGreaterThan(overview.frame.width, 160)
+        XCTAssertEqual(overview.frame.height, 28, accuracy: 1)
+        XCTAssertEqual(display.frame.height, 28, accuracy: 1)
+        window.appearance = NSAppearance(named: .darkAqua)
+        overview.viewDidChangeEffectiveAppearance()
+        XCTAssertEqual(overview.state, .on)
+        XCTAssertTrue(overview.isAccessibilitySelected())
+        display.performClick(nil)
+        XCTAssertEqual(display.state, .on)
+        XCTAssertTrue(display.isBordered)
+        XCTAssertTrue(display.isAccessibilitySelected())
+        XCTAssertEqual(overview.state, .off)
+        XCTAssertFalse(overview.isBordered)
+        XCTAssertFalse(overview.isAccessibilitySelected())
+    }
+
+    func testProgrammaticSelectSectionDoesNotStealFirstResponder() throws {
+        let controller = MainWindowController(snapshot: Self.unknownSnapshot)
+        let window = try XCTUnwrap(controller.hostedWindow)
+        let search = try XCTUnwrap(controller.view(withIdentifier: "main.search") as? NSSearchField)
+        XCTAssertTrue(window.makeFirstResponder(search))
+        let before = window.firstResponder
+        controller.selectSection(.display)
+        XCTAssertTrue(window.firstResponder === before)
+        XCTAssertEqual(controller.selectedSection, .display)
+        let display = try XCTUnwrap(controller.view(withIdentifier: "sidebar.display") as? NSButton)
+        XCTAssertEqual(display.state, .on)
+        XCTAssertTrue(display.isAccessibilitySelected())
+        display.performClick(nil)
+        XCTAssertTrue(window.firstResponder === display)
+    }
+
+    func testOverviewFirstRunAndOnboardingColumnsCapAt720At1440() throws {
+        let controller = MainWindowController(snapshot: Self.unknownSnapshot)
+        let paneWidthAt1440: CGFloat = 1_440 - 220
+
+        controller.selectSection(.overview)
+        let overview = try XCTUnwrap(controller.view(withIdentifier: "section.overview"))
+        layoutReadingHost(overview, width: paneWidthAt1440)
+        let health = try XCTUnwrap(controller.view(withIdentifier: "overview.health"))
+        assertReadingColumn(health, in: overview, expectedWidth: 720)
+
+        controller.selectSection(.settings)
+        let settings = try XCTUnwrap(controller.view(withIdentifier: "section.settings"))
+        layoutReadingHost(settings, width: paneWidthAt1440)
+        let firstRun = try XCTUnwrap(controller.view(withIdentifier: "settings.firstRun"))
+        assertReadingColumn(firstRun, in: settings, expectedWidth: 720)
+
+        controller.selectSection(.display)
+        let display = try XCTUnwrap(controller.view(withIdentifier: "section.display"))
+        layoutReadingHost(display, width: paneWidthAt1440)
+        let bind = try XCTUnwrap(controller.view(withIdentifier: "display.onboarding"))
+        assertReadingColumn(bind, in: display, expectedWidth: 720)
+
+        controller.selectSection(.contentStyle)
+        let contentStyle = try XCTUnwrap(controller.view(withIdentifier: "section.contentStyle"))
+        layoutReadingHost(contentStyle, width: paneWidthAt1440)
+        let onboarding = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.onboarding"))
+        let result = try XCTUnwrap(controller.view(withIdentifier: "contentStyle.result"))
+        assertReadingColumn(onboarding, in: contentStyle, expectedWidth: 720)
+        assertReadingColumn(result, in: contentStyle, expectedWidth: 720)
+
+        layoutReadingHost(overview, width: 1_080 - 220)
+        controller.selectSection(.overview)
+        layoutReadingHost(overview, width: 1_080 - 220)
+        let compactHealth = try XCTUnwrap(controller.view(withIdentifier: "overview.health"))
+        let compactFrame = compactHealth.convert(compactHealth.bounds, to: overview)
+        XCTAssertLessThanOrEqual(compactFrame.width, 720.5)
+        XCTAssertGreaterThanOrEqual(compactFrame.minX, overview.bounds.minX + 28)
+        XCTAssertLessThanOrEqual(compactFrame.maxX, overview.bounds.maxX - 28)
+        let preview = try XCTUnwrap(controller.view(withIdentifier: "overview.epd"))
+        XCTAssertLessThanOrEqual(preview.convert(preview.bounds, to: overview).maxX, overview.bounds.maxX)
+    }
+
+    func testToolbarRefreshSubmitsRefreshNowWithoutChangingSection() throws {
+        let controller = MainWindowController(snapshot: Self.unknownSnapshot)
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+        let refresh = try XCTUnwrap(
+            controller.hostedWindow?.toolbar?.items.first { $0.itemIdentifier.rawValue == "main.refresh" }
+        )
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(refresh.action), to: refresh.target, from: refresh))
+        XCTAssertEqual(box.commands, [.refreshNow])
+        XCTAssertEqual(controller.selectedSection, .overview)
+    }
+
+    func testSidebarSearchFiltersByTitleAndEquivalentTermsWithoutUnloadingOrCommands() throws {
+        let controller = MainWindowController(snapshot: Self.unknownSnapshot)
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+        let sidebar = try XCTUnwrap(controller.view(withIdentifier: "main.sidebar") as? NSStackView)
+        try applySearch("firmware", on: controller)
+        XCTAssertEqual(visibleSidebarTitles(in: sidebar), ["显示器诊断"])
+        try applySearch("固件", on: controller)
+        XCTAssertEqual(visibleSidebarTitles(in: sidebar), ["显示器诊断"])
+        XCTAssertEqual(sidebar.arrangedSubviews.count, 7)
+        XCTAssertNotNil(controller.view(withIdentifier: "sidebar.overview") as? NSButton)
+        XCTAssertTrue(try XCTUnwrap(controller.view(withIdentifier: "sidebar.overview")).isHidden)
+        XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "sidebar.diagnostics")).isHidden)
+        try applySearch("Codex Account", on: controller)
+        XCTAssertEqual(visibleSidebarTitles(in: sidebar), ["概览", "数据来源"])
+        try applySearch("Find and Bind", on: controller)
+        XCTAssertEqual(visibleSidebarTitles(in: sidebar), ["显示器"])
+        XCTAssertEqual(box.commands, [])
+        XCTAssertEqual(controller.selectedSection, .overview)
+        XCTAssertTrue(try XCTUnwrap(controller.view(withIdentifier: "main.search.empty")).isHidden)
+    }
+
+    func testSidebarSearchZeroMatchShowsEmptyStateAndKeepsNodes() throws {
+        let controller = MainWindowController(snapshot: Self.unknownSnapshot)
+        let box = CommandBox()
+        controller.submit = { box.commands.append($0) }
+        let sidebar = try XCTUnwrap(controller.view(withIdentifier: "main.sidebar") as? NSStackView)
+        try applySearch("no-such-usageink-page", on: controller)
+        XCTAssertEqual(visibleSidebarTitles(in: sidebar), [])
+        XCTAssertEqual(sidebar.arrangedSubviews.compactMap { $0 as? NSButton }.map(\.title), [
+            "概览", "显示器", "内容与样式", "数据来源", "设置", "显示器诊断", "关于",
+        ])
+        let empty = try XCTUnwrap(controller.view(withIdentifier: "main.search.empty") as? NSTextField)
+        XCTAssertFalse(empty.isHidden)
+        XCTAssertEqual(empty.stringValue, "无匹配页面")
+        XCTAssertNotNil(controller.view(withIdentifier: "overview.card.account"))
+        XCTAssertTrue(try XCTUnwrap(controller.view(withIdentifier: "section.overview")).isHidden)
+        XCTAssertEqual(box.commands, [])
+        try applySearch("", on: controller)
+        XCTAssertEqual(visibleSidebarTitles(in: sidebar), [
+            "概览", "显示器", "内容与样式", "数据来源", "设置", "显示器诊断", "关于",
+        ])
+        XCTAssertTrue(try XCTUnwrap(controller.view(withIdentifier: "main.search.empty")).isHidden)
+        XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "section.overview")).isHidden)
+        XCTAssertEqual(controller.selectedSection, .overview)
     }
 
     func testReadySnapshotRendersHealthyOverviewAndHonestEPDValues() throws {
@@ -1632,12 +1880,28 @@ final class MainWindowControllerTests: XCTestCase {
             XCTAssertLessThanOrEqual(previewFrame.maxX, document.bounds.maxX, previewIdentifier)
             XCTAssertLessThanOrEqual(previewFrame.maxY, document.bounds.maxY, previewIdentifier)
             XCTAssertEqual(previewFrame.width / previewFrame.height, 4.0 / 3.0, accuracy: 0.001, previewIdentifier)
+        }
+
+        for (section, groupedIdentifier) in [
+            (MainWindowSection.display, "display.card.facts"),
+            (.contentStyle, "contentStyle.card.form"),
+        ] {
+            controller.selectSection(section)
+            window.contentView?.layoutSubtreeIfNeeded()
+            let grouped = try XCTUnwrap(
+                controller.view(withIdentifier: groupedIdentifier) as? NativeGroupedSurface,
+                groupedIdentifier
+            )
+            let body = try XCTUnwrap(
+                controller.view(withIdentifier: "\(groupedIdentifier).body"),
+                groupedIdentifier
+            )
             window.appearance = NSAppearance(named: .aqua)
-            window.contentView?.viewDidChangeEffectiveAppearance()
-            let aqua = try XCTUnwrap(card.layer?.backgroundColor)
+            grouped.viewDidChangeEffectiveAppearance()
+            let aqua = try XCTUnwrap(body.layer?.backgroundColor, groupedIdentifier)
             window.appearance = NSAppearance(named: .darkAqua)
-            window.contentView?.viewDidChangeEffectiveAppearance()
-            XCTAssertNotEqual(card.layer?.backgroundColor, aqua, cardIdentifier)
+            grouped.viewDidChangeEffectiveAppearance()
+            XCTAssertNotEqual(body.layer?.backgroundColor, aqua, groupedIdentifier)
         }
     }
 
@@ -1744,10 +2008,14 @@ final class MainWindowControllerTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "contentStyle.result")).isHidden)
         XCTAssertFalse(try XCTUnwrap(controller.view(withIdentifier: "onboarding.result.success")).isHidden)
         XCTAssertEqual(controller.selectedSection, .contentStyle)
+        let overviewSidebar = try XCTUnwrap(
+            controller.view(withIdentifier: "sidebar.overview") as? NSButton
+        )
+        XCTAssertEqual(overviewSidebar.state, .on, "步骤 4 只高亮概览，不能在 CTA 前切换实际内容")
+        XCTAssertTrue(overviewSidebar.isAccessibilitySelected())
         XCTAssertEqual(
-            (controller.view(withIdentifier: "sidebar.overview") as? NSButton)?.contentTintColor,
-            .controlAccentColor,
-            "步骤 4 只高亮概览，不能在 CTA 前切换实际内容"
+            (controller.view(withIdentifier: "sidebar.contentStyle") as? NSButton)?.state,
+            .off
         )
         XCTAssertTrue(controller.hostedWindow === firstWindow)
         try XCTUnwrap(controller.view(withIdentifier: "onboarding.result.openOverview") as? NSButton)
@@ -2585,6 +2853,72 @@ final class MainWindowControllerTests: XCTestCase {
             default: XCTFail("unexpected tagged command: \(command)")
             }
         }
+    }
+
+    private func applySearch(_ query: String, on controller: MainWindowController) throws {
+        let field = try XCTUnwrap(
+            controller.hostedWindow?.toolbar?.items
+                .compactMap { $0 as? NSSearchToolbarItem }
+                .first { $0.itemIdentifier.rawValue == "main.search" }?
+                .searchField
+        )
+        field.stringValue = query
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(field.action), to: field.target, from: field))
+    }
+
+    private func layoutMainWindow(_ window: NSWindow, width: CGFloat) {
+        let size = NSSize(width: width, height: 820)
+        window.setContentSize(size)
+        window.contentView?.setFrameSize(size)
+        window.contentView?.layoutSubtreeIfNeeded()
+        if let split = window.contentViewController as? NSSplitViewController {
+            split.view.setFrameSize(size)
+            split.splitView.setPosition(220, ofDividerAt: 0)
+            split.view.layoutSubtreeIfNeeded()
+        }
+    }
+
+    private func layoutReadingHost(_ host: NSView, width: CGFloat) {
+        host.frame = NSRect(x: 0, y: 0, width: width, height: 820)
+        host.layoutSubtreeIfNeeded()
+    }
+
+    private func assertReadingColumn(_ column: NSView, in host: NSView, expectedWidth: CGFloat) {
+        let frame = column.convert(column.bounds, to: host)
+        XCTAssertEqual(frame.width, expectedWidth, accuracy: 0.5)
+        XCTAssertEqual(frame.midX, host.bounds.midX, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(frame.minX, host.bounds.minX + 28)
+        XCTAssertLessThanOrEqual(frame.maxX, host.bounds.maxX - 28)
+    }
+
+    private func visibleSidebarTitles(in sidebar: NSStackView) -> [String] {
+        sidebar.arrangedSubviews.compactMap { view in
+            guard let button = view as? NSButton, !button.isHidden else { return nil }
+            return button.title
+        }
+    }
+
+    private static func ancestryContainsGlass(from view: NSView) -> Bool {
+        let glassClass = NSClassFromString("NSGlassEffectView")
+        var current: NSView? = view
+        while let node = current {
+            if let glassClass, node.isKind(of: glassClass) {
+                return true
+            }
+            current = node.superview
+        }
+        return false
+    }
+
+    private static func enclosingGroupedSurface(from view: NSView) -> NativeGroupedSurface? {
+        var current: NSView? = view
+        while let node = current {
+            if let surface = node as? NativeGroupedSurface {
+                return surface
+            }
+            current = node.superview
+        }
+        return nil
     }
 
     private static func count(identifier: String, in view: NSView) -> Int {

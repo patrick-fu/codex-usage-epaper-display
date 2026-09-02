@@ -136,12 +136,58 @@ final class AboutPageControllerTests: XCTestCase {
         }
 
         let card = try XCTUnwrap(cards.first)
-        let light = try XCTUnwrap(card.layer?.backgroundColor)
+        let body = try XCTUnwrap(find("about.card.product.body", in: card))
+        let light = try XCTUnwrap(body.layer?.backgroundColor)
         controller.rootView.appearance = NSAppearance(named: .darkAqua)
         controller.rootView.viewDidChangeEffectiveAppearance()
         controller.rootView.layoutSubtreeIfNeeded()
-        let dark = try XCTUnwrap(card.layer?.backgroundColor)
+        let dark = try XCTUnwrap(body.layer?.backgroundColor)
         XCTAssertNotEqual(light, dark)
+    }
+
+    func testContentColumnCapsAt720AndStaysCenteredWithWideWindows() throws {
+        let controller = AboutPageController(
+            buildInfo: AboutBuildInfo(shortVersion: "0.1.0", buildVersion: "1")
+        )
+        let cards = [
+            "about.card.product", "about.card.privacy",
+            "about.card.distribution", "about.card.limitations",
+        ]
+
+        for width in [1440.0, 1080.0] {
+            controller.rootView.frame = NSRect(x: 0, y: 0, width: width, height: 820)
+            controller.rootView.layoutSubtreeIfNeeded()
+            let scroll = try XCTUnwrap(find("about.scroll", in: controller.rootView) as? NSScrollView)
+            let document = try XCTUnwrap(scroll.documentView)
+
+            for identifier in cards {
+                let card = try XCTUnwrap(find(identifier, in: controller.rootView), identifier)
+                let frame = card.convert(card.bounds, to: document)
+                XCTAssertLessThanOrEqual(frame.width, 720.5, identifier)
+                XCTAssertEqual(frame.midX, document.bounds.midX, accuracy: 0.5, identifier)
+                XCTAssertGreaterThanOrEqual(frame.minX, 28, identifier)
+                XCTAssertGreaterThanOrEqual(document.bounds.maxX - frame.maxX, 28, identifier)
+            }
+        }
+    }
+
+    func testCardsUseGroupedInsetSurfaceAndKeepStableRowContract() throws {
+        let controller = AboutPageController(
+            buildInfo: AboutBuildInfo(shortVersion: "0.1.0", buildVersion: "1")
+        )
+
+        for identifier in [
+            "about.card.product", "about.card.privacy",
+            "about.card.distribution", "about.card.limitations",
+        ] {
+            let card = try XCTUnwrap(find(identifier, in: controller.rootView), identifier)
+            XCTAssertTrue(card is NativeGroupedSurface)
+            XCTAssertNotNil(find("\(identifier).body", in: card))
+        }
+
+        let purpose = try XCTUnwrap(find("about.product.purpose", in: controller.rootView))
+        XCTAssertEqual(purpose.accessibilityRole(), .staticText)
+        XCTAssertEqual(purpose.accessibilityIdentifier(), "about.product.purpose")
     }
 
     private func text(_ identifier: String, in controller: AboutPageController) -> String {

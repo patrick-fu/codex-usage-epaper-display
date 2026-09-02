@@ -148,54 +148,23 @@ final class ContentStylePageController: NSObject {
         header.alignment = .leading
         header.spacing = 7
 
-        let formCard = ContentStylePageCard()
-        formCard.identifier = NSUserInterfaceItemIdentifier("contentStyle.card.form")
-        let form = makeForm()
-        form.translatesAutoresizingMaskIntoConstraints = false
-        formCard.addSubview(form)
-        NSLayoutConstraint.activate([
-            form.leadingAnchor.constraint(equalTo: formCard.leadingAnchor, constant: 18),
-            form.trailingAnchor.constraint(equalTo: formCard.trailingAnchor, constant: -18),
-            form.topAnchor.constraint(equalTo: formCard.topAnchor, constant: 16),
-            form.bottomAnchor.constraint(equalTo: formCard.bottomAnchor, constant: -16),
-            formCard.widthAnchor.constraint(equalToConstant: 400),
-        ])
-
-        let previewCard = ContentStylePageCard()
-        previewCard.identifier = NSUserInterfaceItemIdentifier("contentStyle.card.preview")
-        let previewTitle = NSTextField(labelWithString: "电子纸预览")
-        previewTitle.font = .systemFont(ofSize: 15, weight: .semibold)
-        let previewHardware = NSTextField(labelWithString: "4.2 英寸 · 400×300 · UC8176 BWR")
-        previewHardware.font = .systemFont(ofSize: 11)
-        previewHardware.textColor = .secondaryLabelColor
+        let formSurface = makeForm()
         preview.identifier = NSUserInterfaceItemIdentifier("contentStyle.epd.preview")
         preview.setAccessibilityIdentifier("contentStyle.epd.preview")
         preview.setAccessibilityLabel("内容与样式 RAM-only 电子纸预览")
         preview.imageScaling = .scaleProportionallyUpOrDown
         preview.translatesAutoresizingMaskIntoConstraints = false
-        let notice = NSTextField(wrappingLabelWithString: "预览仅代表 RAM 中的组合结果，不等于像素确认。")
-        notice.textColor = .secondaryLabelColor
-        notice.font = .systemFont(ofSize: 11)
-        let previewStack = NSStackView(views: [previewTitle, previewHardware, preview, notice])
-        previewStack.orientation = .vertical
-        previewStack.alignment = .leading
-        previewStack.spacing = 7
-        previewStack.translatesAutoresizingMaskIntoConstraints = false
-        previewCard.addSubview(previewStack)
+        preview.setContentHuggingPriority(.required, for: .horizontal)
+        preview.setContentCompressionResistancePriority(.required, for: .vertical)
         NSLayoutConstraint.activate([
-            previewStack.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor, constant: 16),
-            previewStack.trailingAnchor.constraint(equalTo: previewCard.trailingAnchor, constant: -16),
-            previewStack.topAnchor.constraint(equalTo: previewCard.topAnchor, constant: 16),
-            previewStack.bottomAnchor.constraint(equalTo: previewCard.bottomAnchor, constant: -16),
             preview.widthAnchor.constraint(equalToConstant: 320),
-            preview.heightAnchor.constraint(equalToConstant: 240),
-            previewCard.widthAnchor.constraint(equalToConstant: 352),
+            preview.heightAnchor.constraint(equalTo: preview.widthAnchor, multiplier: 3.0 / 4.0),
         ])
-
-        let columns = NSStackView(views: [formCard, previewCard])
-        columns.orientation = .horizontal
-        columns.alignment = .top
-        columns.spacing = 18
+        let previewMatte = EPDPreviewMatte(
+            identifier: "contentStyle.card.preview",
+            accessibilityLabel: "内容与样式电子纸预览",
+            preview: preview
+        )
 
         validationField.identifier = NSUserInterfaceItemIdentifier("contentStyle.validation")
         validationField.setAccessibilityIdentifier("contentStyle.validation")
@@ -216,18 +185,33 @@ final class ContentStylePageController: NSObject {
         actions.orientation = .horizontal
         actions.spacing = 10
 
-        let content = NSStackView(views: [header, columns, validationField, storageField, actions])
+        let statusSurface = NativeGroupedSurface(
+            identifier: "contentStyle.status",
+            accessibilityLabel: "内容与样式保存状态",
+            rows: [validationField, storageField, actions]
+        )
+        let content = NSStackView(views: [header, formSurface, previewMatte, statusSurface])
         content.orientation = .vertical
         content.alignment = .leading
         content.spacing = 14
         content.translatesAutoresizingMaskIntoConstraints = false
         document.addSubview(content)
+        let preferredContentWidth = content.widthAnchor.constraint(
+            equalTo: document.widthAnchor,
+            constant: -56
+        )
+        preferredContentWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 32),
-            content.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -24),
+            content.centerXAnchor.constraint(equalTo: document.centerXAnchor),
+            content.leadingAnchor.constraint(greaterThanOrEqualTo: document.leadingAnchor, constant: 28),
+            content.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -28),
+            content.widthAnchor.constraint(lessThanOrEqualToConstant: 720),
+            preferredContentWidth,
             content.topAnchor.constraint(equalTo: document.topAnchor, constant: 24),
             content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24),
-            columns.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor),
+            formSurface.widthAnchor.constraint(equalTo: content.widthAnchor),
+            previewMatte.widthAnchor.constraint(equalTo: content.widthAnchor),
+            statusSurface.widthAnchor.constraint(equalTo: content.widthAnchor),
             validationField.widthAnchor.constraint(lessThanOrEqualToConstant: 820),
             storageField.widthAnchor.constraint(lessThanOrEqualToConstant: 820),
         ])
@@ -238,17 +222,7 @@ final class ContentStylePageController: NSObject {
         discardButton.isEnabled = false
     }
 
-    private func makeForm() -> NSStackView {
-        let heading = NSTextField(labelWithString: "Style 与模块")
-        heading.font = .systemFont(ofSize: 15, weight: .semibold)
-        let basicGrid = NSGridView(views: [
-            [Self.label("Style"), style],
-            [Self.label("标题（≤24）"), titleField],
-        ])
-        configureGrid(basicGrid)
-
-        let moduleTitle = NSTextField(labelWithString: "Modules")
-        moduleTitle.font = .systemFont(ofSize: 12, weight: .semibold)
+    private func makeForm() -> NativeGroupedSurface {
         let moduleNames = ["title", "plan", "quota", "today", "weekTokens", "cache", "tps", "updated", "status"]
         let moduleRows = stride(from: 0, to: moduleNames.count, by: 3).map { start in
             (start..<min(start + 3, moduleNames.count)).map { index -> NSView in
@@ -273,27 +247,31 @@ final class ContentStylePageController: NSObject {
         redThresholdStepper.increment = 5
         redThresholdStepper.target = self
         redThresholdStepper.action = #selector(thresholdStepped)
-        let optionsGrid = NSGridView(views: [
-            [Self.label("Quota order"), quotaOrder],
-            [Self.label("TPS 窗口"), tpsWindow],
-            [Self.label("日期"), dateFormat],
-            [Self.label("语言"), language],
-            [Self.label("Red accent"), redAccent],
-            [Self.label("Red threshold"), redThreshold],
-            [Self.label("步进 5"), redThresholdStepper],
-        ])
-        configureGrid(optionsGrid)
-
-        let stack = NSStackView(views: [heading, basicGrid, moduleTitle, moduleGrid, optionsGrid])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 11
+        let thresholdControls = NSStackView(views: [redThreshold, redThresholdStepper])
+        thresholdControls.orientation = .horizontal
+        thresholdControls.spacing = 8
         for control in editableControls {
             control.target = self
             control.action = #selector(controlChanged)
         }
         redThresholdStepper.action = #selector(thresholdStepped)
-        return stack
+        return NativeGroupedSurface(
+            title: "样式与模块",
+            caption: "更改先保留在 RAM 草稿；保存后才提交一批显示偏好。",
+            identifier: "contentStyle.card.form",
+            accessibilityLabel: "样式与模块设置",
+            rows: [
+                Self.formRow(label: "显示样式", content: style),
+                Self.formRow(label: "标题（≤24）", content: titleField),
+                Self.formRow(label: "模块", content: moduleGrid),
+                Self.formRow(label: "配额顺序", content: quotaOrder),
+                Self.formRow(label: "TPS 窗口", content: tpsWindow),
+                Self.formRow(label: "日期格式", content: dateFormat),
+                Self.formRow(label: "界面语言", content: language),
+                Self.formRow(label: "红色强调", content: redAccent),
+                Self.formRow(label: "红色阈值", content: thresholdControls),
+            ]
+        )
     }
 
     private var editableControls: [NSControl] {
@@ -454,15 +432,6 @@ final class ContentStylePageController: NSObject {
         button.bezelStyle = .rounded
     }
 
-    private func configureGrid(_ grid: NSGridView) {
-        grid.rowSpacing = 8
-        grid.columnSpacing = 12
-        grid.xPlacement = .leading
-        grid.yPlacement = .center
-        grid.column(at: 0).width = 112
-        grid.column(at: 1).width = 230
-    }
-
     private func isEditing(_ field: NSTextField) -> Bool {
         guard let window = rootView.window else { return false }
         return window.firstResponder === window.fieldEditor(false, for: field)
@@ -478,7 +447,6 @@ final class ContentStylePageController: NSObject {
         button.setAccessibilityIdentifier(identifier)
         button.setAccessibilityLabel(accessibilityLabel)
         button.addItems(withTitles: items)
-        button.widthAnchor.constraint(equalToConstant: 230).isActive = true
         return button
     }
 
@@ -487,14 +455,23 @@ final class ContentStylePageController: NSObject {
         field.identifier = NSUserInterfaceItemIdentifier(identifier)
         field.setAccessibilityIdentifier(identifier)
         field.setAccessibilityLabel(accessibilityLabel)
-        field.widthAnchor.constraint(equalToConstant: 230).isActive = true
         return field
     }
 
-    private static func label(_ title: String) -> NSTextField {
+    private static func formRow(label title: String, content: NSView) -> NSView {
         let label = NSTextField(labelWithString: title)
-        label.font = .systemFont(ofSize: 11, weight: .medium)
-        return label
+        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        label.textColor = .secondaryLabelColor
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        label.widthAnchor.constraint(equalToConstant: 112).isActive = true
+        content.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        content.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let row = NSStackView(views: [label, content])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 12
+        row.edgeInsets = NSEdgeInsets(top: 7, left: 0, bottom: 7, right: 0)
+        return row
     }
 
     private static let validationCopy = """
@@ -504,11 +481,48 @@ final class ContentStylePageController: NSObject {
     """
 }
 
-private final class ContentStylePageCard: NSView {
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
+private final class EPDPreviewMatte: NSView {
+    init(identifier: String, accessibilityLabel: String, preview: NSImageView) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
-        updateColors()
+        self.identifier = NSUserInterfaceItemIdentifier(identifier)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityIdentifier(identifier)
+        setAccessibilityLabel(accessibilityLabel)
+
+        let title = NSTextField(labelWithString: "电子纸预览")
+        title.font = .systemFont(ofSize: 13, weight: .semibold)
+        let hardware = NSTextField(labelWithString: "4.2 英寸 · 400×300 · UC8176 BWR")
+        hardware.font = .systemFont(ofSize: 11)
+        hardware.textColor = .secondaryLabelColor
+        let notice = NSTextField(wrappingLabelWithString: "RAM-only：调整草稿时即时更新，不发送设备写入。")
+        notice.font = .systemFont(ofSize: 11)
+        notice.textColor = .secondaryLabelColor
+
+        let previewHolder = NSView()
+        previewHolder.translatesAutoresizingMaskIntoConstraints = false
+        previewHolder.addSubview(preview)
+        NSLayoutConstraint.activate([
+            preview.centerXAnchor.constraint(equalTo: previewHolder.centerXAnchor),
+            preview.topAnchor.constraint(equalTo: previewHolder.topAnchor),
+            preview.bottomAnchor.constraint(equalTo: previewHolder.bottomAnchor),
+        ])
+
+        let content = NSStackView(views: [title, hardware, previewHolder, notice])
+        content.orientation = .vertical
+        content.alignment = .width
+        content.spacing = 7
+        content.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
+            content.topAnchor.constraint(equalTo: topAnchor, constant: 16),
+            content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16),
+        ])
+        applyAppearance()
     }
 
     @available(*, unavailable)
@@ -516,15 +530,16 @@ private final class ContentStylePageCard: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        updateColors()
+        applyAppearance()
     }
 
-    private func updateColors() {
+    private func applyAppearance() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
             layer?.borderColor = NSColor.separatorColor.cgColor
         }
         layer?.borderWidth = 1
         layer?.cornerRadius = 10
+        layer?.cornerCurve = .continuous
     }
 }

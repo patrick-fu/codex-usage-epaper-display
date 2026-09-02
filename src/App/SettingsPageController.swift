@@ -184,14 +184,6 @@ final class SettingsPageController: NSObject, NSTextFieldDelegate {
         statusField.font = .systemFont(ofSize: 12, weight: .medium)
         statusField.maximumNumberOfLines = 8
 
-        let codexCard = makeCodexCard()
-        let storeCard = makeStoreCard()
-        let cards = NSStackView(views: [codexCard, storeCard])
-        cards.orientation = .horizontal
-        cards.alignment = .top
-        cards.distribution = .fillEqually
-        cards.spacing = 16
-
         validationField.identifier = NSUserInterfaceItemIdentifier("settings.validation")
         validationField.setAccessibilityIdentifier("settings.validation")
         validationField.setAccessibilityLabel("Codex executable 路径校验")
@@ -220,42 +212,41 @@ final class SettingsPageController: NSObject, NSTextFieldDelegate {
             help: "确认后清除 UsageInk 本机数据与偏好；不会修改 ~/.codex 或设备固件。",
             action: #selector(reset)
         )
-        let actions = NSStackView(views: [saveButton, rebuildButton, resetButton])
-        actions.orientation = .horizontal
-        actions.spacing = 10
+        resetButton.contentTintColor = .systemRed
 
-        let content = NSStackView(views: [title, detail, statusField, cards, validationField, actions])
+        let codexSurface = makeCodexSurface()
+        let storeSurface = makeStoreSurface()
+        let maintenanceSurface = makeMaintenanceSurface()
+
+        let content = NSStackView(views: [title, detail, codexSurface, storeSurface, maintenanceSurface])
         content.orientation = .vertical
         content.alignment = .leading
-        content.spacing = 14
+        content.spacing = 18
+        content.identifier = NSUserInterfaceItemIdentifier("settings.content")
+        content.setAccessibilityIdentifier("settings.content")
         content.translatesAutoresizingMaskIntoConstraints = false
         document.addSubview(content)
+        let fillAvailableWidth = content.widthAnchor.constraint(
+            equalTo: document.widthAnchor,
+            constant: -56
+        )
+        fillAvailableWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 32),
-            content.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -32),
+            content.leadingAnchor.constraint(greaterThanOrEqualTo: document.leadingAnchor, constant: 28),
+            content.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -28),
+            content.centerXAnchor.constraint(equalTo: document.centerXAnchor),
+            content.widthAnchor.constraint(lessThanOrEqualToConstant: 720),
+            fillAvailableWidth,
             content.topAnchor.constraint(equalTo: document.topAnchor, constant: 26),
             content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -28),
-            cards.widthAnchor.constraint(equalTo: content.widthAnchor),
-            codexCard.widthAnchor.constraint(equalTo: storeCard.widthAnchor),
-            codexCard.heightAnchor.constraint(greaterThanOrEqualToConstant: 248),
-            storeCard.heightAnchor.constraint(greaterThanOrEqualToConstant: 248),
+            codexSurface.widthAnchor.constraint(equalTo: content.widthAnchor),
+            storeSurface.widthAnchor.constraint(equalTo: content.widthAnchor),
+            maintenanceSurface.widthAnchor.constraint(equalTo: content.widthAnchor),
         ])
         render()
     }
 
-    private func makeCodexCard() -> NSView {
-        let card = SettingsPageCard()
-        card.identifier = NSUserInterfaceItemIdentifier("settings.card.codex")
-        card.setAccessibilityIdentifier("settings.card.codex")
-        card.setAccessibilityLabel("Codex executable")
-        let title = NSTextField(labelWithString: "Codex executable")
-        title.font = .monospacedSystemFont(ofSize: 15, weight: .semibold)
-        let note = NSTextField(
-            wrappingLabelWithString: "自动使用系统可找到的 codex，或指定一个绝对路径。不会展示未经运行时确认的 resolved path 或版本。"
-        )
-        note.textColor = .secondaryLabelColor
-        note.font = .systemFont(ofSize: 11)
-
+    private func makeCodexSurface() -> NativeGroupedSurface {
         configureMode(autoMode, title: "Auto", identifier: "settings.codex.mode.auto")
         configureMode(customMode, title: "Custom", identifier: "settings.codex.mode.custom")
         let modes = NSStackView(views: [autoMode, customMode])
@@ -270,29 +261,25 @@ final class SettingsPageController: NSObject, NSTextFieldDelegate {
         pathField.action = #selector(pathChanged)
         pathField.delegate = self
 
-        let stack = NSStackView(views: [title, note, modes, pathField])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 18),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -18),
-            pathField.widthAnchor.constraint(equalTo: stack.widthAnchor),
-        ])
-        return card
+        let validationRow = Self.formRow(label: "路径校验", content: validationField)
+        validationRow.identifier = NSUserInterfaceItemIdentifier("settings.codex.validationRow")
+        validationRow.setAccessibilityIdentifier("settings.codex.validationRow")
+        validationRow.setAccessibilityLabel("Codex executable 路径校验")
+        return NativeGroupedSurface(
+            title: "Codex executable",
+            caption: "自动使用系统可找到的 codex，或指定绝对路径。保存后会等待本机持久化确认。",
+            identifier: "settings.card.codex",
+            accessibilityLabel: "Codex executable",
+            rows: [
+                Self.formRow(label: "模式", content: modes),
+                Self.formRow(label: "路径", content: pathField),
+                validationRow,
+                Self.formRow(label: "更改", content: saveButton),
+            ]
+        )
     }
 
-    private func makeStoreCard() -> NSView {
-        let card = SettingsPageCard()
-        card.identifier = NSUserInterfaceItemIdentifier("settings.card.store")
-        card.setAccessibilityIdentifier("settings.card.store")
-        card.setAccessibilityLabel("Store 状态")
-        let title = NSTextField(labelWithString: "Store 状态")
-        title.font = .monospacedSystemFont(ofSize: 15, weight: .semibold)
+    private func makeStoreSurface() -> NativeGroupedSurface {
         for (field, identifier, label) in [
             (accountField, "settings.store.account", "Account 状态"),
             (settingsField, "settings.store.settings", "Settings 状态"),
@@ -305,25 +292,31 @@ final class SettingsPageController: NSObject, NSTextFieldDelegate {
             field.alignment = .right
             field.lineBreakMode = .byTruncatingTail
         }
-        let accountRow = Self.row(title: "Account", value: accountField)
-        let settingsRow = Self.row(title: "Settings", value: settingsField)
-        let localRow = Self.row(title: "Local", value: localField)
-        let stack = NSStackView(views: [title, accountRow, settingsRow, localRow])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 14
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 18),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -18),
-            accountRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            settingsRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            localRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
-        ])
-        return card
+        return NativeGroupedSurface(
+            title: "本机状态",
+            caption: "只展示当前运行时已确认的状态，不请求额外权限。",
+            identifier: "settings.card.store",
+            accessibilityLabel: "Store 状态",
+            rows: [
+                Self.formRow(label: "状态", content: statusField),
+                Self.formRow(label: "Account", content: accountField),
+                Self.formRow(label: "Settings", content: settingsField),
+                Self.formRow(label: "Local", content: localField),
+            ]
+        )
+    }
+
+    private func makeMaintenanceSurface() -> NativeGroupedSurface {
+        NativeGroupedSurface(
+            title: "维护与重置",
+            caption: "这些操作会改变本机 UsageInk 数据；执行前必须确认。",
+            identifier: "settings.maintenance",
+            accessibilityLabel: "维护与重置",
+            rows: [
+                Self.formRow(label: "本机指标", content: rebuildButton),
+                Self.formRow(label: "危险操作", content: resetButton),
+            ]
+        )
     }
 
     private func configureMode(_ button: NSButton, title: String, identifier: String) {
@@ -440,16 +433,20 @@ final class SettingsPageController: NSObject, NSTextFieldDelegate {
         return account.availability == .stale ? "已过期 · \(value)" : value
     }
 
-    private static func row(title: String, value: NSTextField) -> NSView {
+    private static func formRow(label title: String, content: NSView) -> NSView {
         let label = NSTextField(labelWithString: title)
         label.font = .systemFont(ofSize: 12, weight: .semibold)
         label.textColor = .secondaryLabelColor
         label.setContentHuggingPriority(.required, for: .horizontal)
-        let row = NSStackView(views: [label, value])
+        label.widthAnchor.constraint(equalToConstant: 92).isActive = true
+
+        content.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        content.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let row = NSStackView(views: [label, content])
         row.orientation = .horizontal
+        row.alignment = .centerY
         row.spacing = 12
-        value.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        value.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        row.edgeInsets = NSEdgeInsets(top: 7, left: 0, bottom: 7, right: 0)
         return row
     }
 
@@ -522,30 +519,5 @@ final class SettingsPageController: NSObject, NSTextFieldDelegate {
         guard externalResetGate else { return }
         guard confirmations.confirmResetUsageInkData() else { return }
         _ = requestReset?()
-    }
-}
-
-private final class SettingsPageCard: NSView {
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        updateColors()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateColors()
-    }
-
-    private func updateColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.controlBackgroundColor.withAlphaComponent(0.72).cgColor
-            layer?.borderColor = NSColor.separatorColor.cgColor
-        }
-        layer?.borderWidth = 1
-        layer?.cornerRadius = 12
     }
 }

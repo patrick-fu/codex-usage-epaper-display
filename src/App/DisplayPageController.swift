@@ -20,6 +20,7 @@ final class DisplayPageController: NSObject {
     private let wakeup = NSButton()
     private let diagnostics = NSButton()
     private let candidates = NSStackView()
+    private var candidatesCard: NativeGroupedSurface?
     private var snapshot: RuntimeSnapshot?
     private var attemptedCandidateIdentifier: UUID?
     private var observedActiveAttempt = false
@@ -76,11 +77,15 @@ final class DisplayPageController: NSObject {
         self.snapshot = snapshot
         let projection = DisplayPageProjection(snapshot: snapshot)
         headline.stringValue = projection.headline
+        headline.setAccessibilityLabel(projection.headline)
         status.stringValue = projection.status
         status.textColor = projection.isAttention ? .systemOrange : .secondaryLabelColor
         boundNameFact.stringValue = projection.boundNameFact
+        boundNameFact.setAccessibilityLabel(projection.boundNameFact)
         deviceFact.stringValue = projection.deviceFact
+        deviceFact.setAccessibilityLabel(projection.deviceFact)
         panelTrustFact.stringValue = projection.panelTrustFact
+        panelTrustFact.setAccessibilityLabel(projection.panelTrustFact)
 
         primary.title = projection.primaryTitle
         primary.isHidden = !projection.showsPrimary
@@ -110,6 +115,9 @@ final class DisplayPageController: NSObject {
 
     private func build() {
         rootView.identifier = NSUserInterfaceItemIdentifier("display.regular")
+        rootView.setAccessibilityIdentifier("display.regular")
+        rootView.setAccessibilityLabel("显示器")
+
         let document = NSView()
         document.translatesAutoresizingMaskIntoConstraints = false
         let scroll = NSScrollView()
@@ -118,6 +126,8 @@ final class DisplayPageController: NSObject {
         scroll.setAccessibilityLabel("显示器页面内容")
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
         scroll.documentView = document
         scroll.translatesAutoresizingMaskIntoConstraints = false
         rootView.addSubview(scroll)
@@ -128,74 +138,24 @@ final class DisplayPageController: NSObject {
             scroll.bottomAnchor.constraint(equalTo: rootView.bottomAnchor),
             document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
         ])
-        let title = NSTextField(labelWithString: "显示器")
-        title.identifier = NSUserInterfaceItemIdentifier("section.display.title")
+
+        let title = Self.label(
+            "显示器",
+            identifier: "section.display.title",
+            accessibilityLabel: "显示器"
+        )
         title.font = .systemFont(ofSize: 13, weight: .semibold)
         title.textColor = .secondaryLabelColor
 
         headline.identifier = NSUserInterfaceItemIdentifier("display.headline")
         headline.setAccessibilityIdentifier("display.headline")
+        headline.setAccessibilityLabel("正在载入显示器状态…")
         headline.font = .systemFont(ofSize: 28, weight: .semibold)
 
         status.identifier = NSUserInterfaceItemIdentifier("display.scan.status")
         status.setAccessibilityIdentifier("display.scan.status")
         status.setAccessibilityLabel("显示器状态")
-
-        let factsCard = DisplayPageCard()
-        factsCard.identifier = NSUserInterfaceItemIdentifier("display.card.facts")
-        let factsTitle = NSTextField(labelWithString: "Bound Display")
-        factsTitle.font = .systemFont(ofSize: 15, weight: .semibold)
-        boundNameFact.identifier = NSUserInterfaceItemIdentifier("display.fact.boundName")
-        boundNameFact.setAccessibilityIdentifier("display.fact.boundName")
-        deviceFact.identifier = NSUserInterfaceItemIdentifier("display.fact.device")
-        deviceFact.setAccessibilityIdentifier("display.fact.device")
-        panelTrustFact.identifier = NSUserInterfaceItemIdentifier("display.fact.panelTrust")
-        panelTrustFact.setAccessibilityIdentifier("display.fact.panelTrust")
-        panelTrustFact.textColor = .secondaryLabelColor
-        let facts = NSStackView(views: [factsTitle, boundNameFact, deviceFact, panelTrustFact])
-        facts.orientation = .vertical
-        facts.alignment = .leading
-        facts.spacing = 10
-        facts.translatesAutoresizingMaskIntoConstraints = false
-        factsCard.addSubview(facts)
-        NSLayoutConstraint.activate([
-            facts.leadingAnchor.constraint(equalTo: factsCard.leadingAnchor, constant: 18),
-            facts.trailingAnchor.constraint(lessThanOrEqualTo: factsCard.trailingAnchor, constant: -18),
-            facts.topAnchor.constraint(equalTo: factsCard.topAnchor, constant: 16),
-            facts.bottomAnchor.constraint(equalTo: factsCard.bottomAnchor, constant: -16),
-        ])
-
-        let previewCard = DisplayPageCard()
-        previewCard.identifier = NSUserInterfaceItemIdentifier("display.card.preview")
-        let previewTitle = NSTextField(labelWithString: "EPD RAM-only preview")
-        previewTitle.font = .systemFont(ofSize: 13, weight: .semibold)
-        let previewHardware = NSTextField(labelWithString: "4.2 英寸 · 400×300 · UC8176 BWR")
-        previewHardware.textColor = .secondaryLabelColor
-        previewHardware.font = .systemFont(ofSize: 11)
-        preview.identifier = NSUserInterfaceItemIdentifier("display.epd.preview")
-        preview.setAccessibilityIdentifier("display.epd.preview")
-        preview.setAccessibilityLabel("预览不可用")
-        preview.imageScaling = .scaleProportionallyUpOrDown
-        preview.translatesAutoresizingMaskIntoConstraints = false
-        let notice = NSTextField(wrappingLabelWithString: "预览仅代表 RAM 中的组合结果，不等于像素确认。")
-        notice.identifier = NSUserInterfaceItemIdentifier("display.notice.ramOnly")
-        notice.setAccessibilityIdentifier("display.notice.ramOnly")
-        notice.textColor = .secondaryLabelColor
-        notice.font = .systemFont(ofSize: 11)
-        let previewStack = NSStackView(views: [previewTitle, previewHardware, preview, notice])
-        previewStack.orientation = .vertical
-        previewStack.alignment = .leading
-        previewStack.spacing = 7
-        previewStack.translatesAutoresizingMaskIntoConstraints = false
-        previewCard.addSubview(previewStack)
-        NSLayoutConstraint.activate([
-            previewStack.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor, constant: 16),
-            previewStack.trailingAnchor.constraint(equalTo: previewCard.trailingAnchor, constant: -16),
-            previewStack.topAnchor.constraint(equalTo: previewCard.topAnchor, constant: 14),
-            previewStack.bottomAnchor.constraint(equalTo: previewCard.bottomAnchor, constant: -14),
-            preview.widthAnchor.constraint(equalToConstant: 320),
-            preview.heightAnchor.constraint(equalToConstant: 240),
-        ])
+        status.maximumNumberOfLines = 4
 
         configure(primary, title: "", identifier: "display.action.primary", action: #selector(performPrimary))
         primary.title = "正在载入…"
@@ -209,9 +169,12 @@ final class DisplayPageController: NSObject {
         unbind.isHidden = true
         wakeup.isHidden = true
         diagnostics.isHidden = true
+
         let actions = NSStackView(views: [primary, unbind, wakeup, diagnostics, findAlias])
         actions.orientation = .horizontal
+        actions.alignment = .centerY
         actions.spacing = 10
+        actions.detachesHiddenViews = true
 
         candidates.identifier = NSUserInterfaceItemIdentifier("display.candidates")
         candidates.setAccessibilityIdentifier("display.candidates")
@@ -219,31 +182,126 @@ final class DisplayPageController: NSObject {
         candidates.orientation = .vertical
         candidates.alignment = .leading
         candidates.spacing = 8
+        candidates.edgeInsets = NSEdgeInsets(top: 7, left: 0, bottom: 7, right: 0)
+        candidates.detachesHiddenViews = true
 
-        let top = NSStackView(views: [title, headline, status])
-        top.orientation = .vertical
-        top.alignment = .leading
-        top.spacing = 8
-        let columns = NSStackView(views: [factsCard, previewCard])
-        columns.orientation = .horizontal
-        columns.alignment = .top
-        columns.distribution = .fill
-        columns.spacing = 18
-        factsCard.widthAnchor.constraint(greaterThanOrEqualToConstant: 330).isActive = true
+        let factsCard = makeFactsCard()
+        let previewCard = makePreviewCard()
+        let notice = makePreviewNotice()
+        let candidatesCard = NativeGroupedSurface(
+            title: "可绑定显示器",
+            identifier: "display.card.candidates",
+            accessibilityLabel: "可绑定显示器",
+            rows: [candidates]
+        )
+        self.candidatesCard = candidatesCard
+        let actionsCard = NativeGroupedSurface(
+            title: "操作",
+            identifier: "display.card.actions",
+            accessibilityLabel: "显示器操作",
+            rows: [actions]
+        )
 
-        let content = NSStackView(views: [top, columns, candidates, actions])
+        let header = NSStackView(views: [title, headline, status])
+        header.orientation = .vertical
+        header.alignment = .leading
+        header.spacing = 8
+
+        let content = NSStackView(views: [header, factsCard, previewCard, notice, candidatesCard, actionsCard])
         content.orientation = .vertical
         content.alignment = .leading
         content.spacing = 18
+        content.detachesHiddenViews = true
         content.translatesAutoresizingMaskIntoConstraints = false
         document.addSubview(content)
+        let preferredWidth = content.widthAnchor.constraint(equalToConstant: 720)
+        preferredWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 32),
-            content.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -32),
+            content.centerXAnchor.constraint(equalTo: document.centerXAnchor),
             content.topAnchor.constraint(equalTo: document.topAnchor, constant: 26),
-            content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24),
-            columns.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor),
+            content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -28),
+            content.leadingAnchor.constraint(greaterThanOrEqualTo: document.leadingAnchor, constant: 28),
+            content.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -28),
+            content.widthAnchor.constraint(lessThanOrEqualToConstant: 720),
+            preferredWidth,
+            header.widthAnchor.constraint(equalTo: content.widthAnchor),
+            factsCard.widthAnchor.constraint(equalTo: content.widthAnchor),
+            notice.widthAnchor.constraint(equalTo: content.widthAnchor),
+            candidatesCard.widthAnchor.constraint(equalTo: content.widthAnchor),
+            actionsCard.widthAnchor.constraint(equalTo: content.widthAnchor),
+            status.widthAnchor.constraint(equalTo: header.widthAnchor),
         ])
+    }
+
+    private func makeFactsCard() -> NativeGroupedSurface {
+        boundNameFact.identifier = NSUserInterfaceItemIdentifier("display.fact.boundName")
+        boundNameFact.setAccessibilityIdentifier("display.fact.boundName")
+        boundNameFact.setAccessibilityLabel("Bound Display: —")
+        deviceFact.identifier = NSUserInterfaceItemIdentifier("display.fact.device")
+        deviceFact.setAccessibilityIdentifier("display.fact.device")
+        deviceFact.setAccessibilityLabel("—")
+        deviceFact.maximumNumberOfLines = 3
+        panelTrustFact.identifier = NSUserInterfaceItemIdentifier("display.fact.panelTrust")
+        panelTrustFact.setAccessibilityIdentifier("display.fact.panelTrust")
+        panelTrustFact.setAccessibilityLabel("Panel Trust —")
+        panelTrustFact.textColor = .secondaryLabelColor
+        return NativeGroupedSurface(
+            title: "Bound Display",
+            identifier: "display.card.facts",
+            accessibilityLabel: "Bound Display",
+            rows: [
+                Self.paddedRow(boundNameFact),
+                Self.paddedRow(deviceFact),
+                Self.paddedRow(panelTrustFact),
+            ]
+        )
+    }
+
+    private func makePreviewCard() -> NSView {
+        preview.identifier = NSUserInterfaceItemIdentifier("display.epd.preview")
+        preview.setAccessibilityIdentifier("display.epd.preview")
+        preview.setAccessibilityLabel("预览不可用")
+        preview.imageScaling = .scaleProportionallyUpOrDown
+        preview.translatesAutoresizingMaskIntoConstraints = false
+        preview.setContentHuggingPriority(.required, for: .horizontal)
+        preview.setContentHuggingPriority(.required, for: .vertical)
+        preview.setContentCompressionResistancePriority(.required, for: .horizontal)
+        preview.setContentCompressionResistancePriority(.required, for: .vertical)
+        NSLayoutConstraint.activate([
+            preview.widthAnchor.constraint(equalToConstant: 400),
+            preview.heightAnchor.constraint(equalToConstant: 300),
+        ])
+        let paper = EPDMatteView()
+        paper.identifier = NSUserInterfaceItemIdentifier("display.card.preview")
+        paper.setAccessibilityIdentifier("display.card.preview")
+        paper.setAccessibilityLabel("EPD RAM-only preview")
+        paper.setAccessibilityElement(true)
+        paper.setAccessibilityRole(.group)
+        paper.translatesAutoresizingMaskIntoConstraints = false
+        paper.setContentHuggingPriority(.required, for: .horizontal)
+        paper.setContentHuggingPriority(.required, for: .vertical)
+        paper.setContentCompressionResistancePriority(.required, for: .horizontal)
+        paper.setContentCompressionResistancePriority(.required, for: .vertical)
+        paper.addSubview(preview)
+        NSLayoutConstraint.activate([
+            preview.leadingAnchor.constraint(equalTo: paper.leadingAnchor, constant: 8),
+            preview.trailingAnchor.constraint(equalTo: paper.trailingAnchor, constant: -8),
+            preview.topAnchor.constraint(equalTo: paper.topAnchor, constant: 8),
+            preview.bottomAnchor.constraint(equalTo: paper.bottomAnchor, constant: -8),
+        ])
+        return paper
+    }
+
+    private func makePreviewNotice() -> NSTextField {
+        let notice = NSTextField(wrappingLabelWithString: "预览仅代表 RAM 中的组合结果，不等于像素确认。")
+        notice.identifier = NSUserInterfaceItemIdentifier("display.notice.ramOnly")
+        notice.setAccessibilityIdentifier("display.notice.ramOnly")
+        notice.setAccessibilityLabel("预览仅代表 RAM 中的组合结果，不等于像素确认。")
+        notice.textColor = .secondaryLabelColor
+        notice.font = .systemFont(ofSize: 11)
+        notice.maximumNumberOfLines = 3
+        notice.translatesAutoresizingMaskIntoConstraints = false
+        return notice
     }
 
     private func updateCandidates(_ snapshot: RuntimeSnapshot) {
@@ -296,7 +354,9 @@ final class DisplayPageController: NSObject {
                 && !incompatibleCandidateIdentifiers.contains(candidate.identifier)
             candidates.addArrangedSubview(button)
         }
-        candidates.isHidden = snapshot.binding == .bound || snapshot.bindCandidates.isEmpty
+        let hidden = snapshot.binding == .bound || snapshot.bindCandidates.isEmpty
+        candidates.isHidden = hidden
+        candidatesCard?.isHidden = hidden
     }
 
     private static func truncatedCandidateName(_ name: String) -> String {
@@ -313,6 +373,26 @@ final class DisplayPageController: NSObject {
         button.setAccessibilityIdentifier(identifier)
         button.setAccessibilityLabel(title)
         button.bezelStyle = .rounded
+    }
+
+    private static func paddedRow(_ view: NSView) -> NSView {
+        let row = NSStackView(views: [view])
+        row.orientation = .vertical
+        row.alignment = .leading
+        row.edgeInsets = NSEdgeInsets(top: 7, left: 0, bottom: 7, right: 0)
+        return row
+    }
+
+    private static func label(
+        _ text: String,
+        identifier: String,
+        accessibilityLabel: String
+    ) -> NSTextField {
+        let field = NSTextField(labelWithString: text)
+        field.identifier = NSUserInterfaceItemIdentifier(identifier)
+        field.setAccessibilityIdentifier(identifier)
+        field.setAccessibilityLabel(accessibilityLabel)
+        return field
     }
 
     @objc private func performPrimary() {
@@ -545,27 +625,16 @@ private struct DisplayPageProjection {
     }
 }
 
-private final class DisplayPageCard: NSView {
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        updateColors()
-    }
+private final class EPDMatteView: NSView {
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { true }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateColors()
-    }
-
-    private func updateColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-            layer?.borderColor = NSColor.separatorColor.cgColor
-        }
-        layer?.borderWidth = 1
-        layer?.cornerRadius = 10
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(calibratedRed: 247 / 255, green: 244 / 255, blue: 235 / 255, alpha: 1).setFill()
+        bounds.fill()
+        NSColor(calibratedWhite: 0.16, alpha: 1).setStroke()
+        let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 8, dy: 8), xRadius: 10, yRadius: 10)
+        border.lineWidth = 14
+        border.stroke()
     }
 }
